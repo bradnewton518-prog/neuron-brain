@@ -333,11 +333,12 @@ class NeuronBrainView extends ItemView {
 
   onHover(e) {
     const i = this.pick(e), r = this.wrap.getBoundingClientRect();
-    if (i < 0) { this.tip.hide(); this.renderer.domElement.style.cursor = 'grab'; return; }
+    const canvas = this.renderer.domElement;
+    if (i < 0) { this.tip.hide(); canvas.removeClass('nv-hovering'); return; }
     this.tip.empty(); this.tip.setText(this.G.names[i]);
     this.tip.createEl('small', { text: `${this.G.deg[i]} synapses${this.G.isHub[i] ? ' · cluster core' : ''}` });
-    this.tip.style.left = e.clientX - r.left + 14 + 'px'; this.tip.style.top = e.clientY - r.top + 10 + 'px'; this.tip.show();
-    this.renderer.domElement.style.cursor = 'pointer';
+    this.tip.setCssProps({ '--nv-x': `${e.clientX - r.left + 14}px`, '--nv-y': `${e.clientY - r.top + 10}px` }); this.tip.show();
+    canvas.addClass('nv-hovering');
   }
 
   openNote(i) { this.app.workspace.openLinkText(this.G.paths[i], '', 'tab'); }
@@ -409,8 +410,7 @@ class NeuronBrainView extends ItemView {
         const vis = !clash && this.v3.z < 1 && (this.selected < 0 || G.cl.of[i] === G.cl.of[this.selected]);
         if (vis) placed.push([sx, sy, hw]);
         const depth = this.camera.position.distanceTo(new THREE.Vector3().fromArray(G.pos, i * 3));
-        el.style.opacity = vis ? Math.max(0, Math.min(0.9, 1.6 - depth * 0.45)) : 0;
-        el.style.left = sx + 'px'; el.style.top = sy + 'px';
+        el.setCssProps({ '--nv-o': String(vis ? Math.max(0, Math.min(0.9, 1.6 - depth * 0.45)) : 0), '--nv-x': `${sx}px`, '--nv-y': `${sy}px` });
       }
     }
     this.composer.render();

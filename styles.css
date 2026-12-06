@@ -1,6 +1,7 @@
 .workspace-leaf-content[data-type="neuron-brain-view"] .view-content.nv-root { padding: 0; overflow: hidden; }
 .nv-wrap { position: relative; width: 100%; height: 100%; background: #000; color: #dfe7ff; overflow: hidden; outline: none; font-family: var(--font-interface); }
-.nv-wrap canvas { display: block; position: absolute; inset: 0; }
+.nv-wrap canvas { display: block; position: absolute; inset: 0; cursor: grab; }
+.nv-wrap canvas.nv-hovering { cursor: pointer; }
 .nv-hud { position: absolute; top: 16px; left: 18px; pointer-events: none; max-width: 340px; }
 .nv-hud h1 { margin: 0; font-weight: 300; letter-spacing: .35em; font-size: 14px; text-transform: uppercase; color: #fff; text-shadow: 0 0 12px #9fc3ff; }
 .nv-stats { font-size: 10px; letter-spacing: .12em; color: #7f8db3; margin-top: 6px; text-transform: uppercase; }
@@ -8,7 +9,7 @@
 .nv-controls input[type=search], .nv-controls button, .nv-open { background: rgba(10,14,30,.7) !important; border: 1px solid rgba(160,190,255,.22) !important; color: #e6ecff !important; border-radius: 999px !important; padding: 6px 14px !important; font-size: 12px; box-shadow: none !important; height: auto !important; }
 .nv-controls input[type=search] { width: 210px; }
 .nv-controls button:hover, .nv-open:hover, .nv-controls input:focus { border-color: rgba(190,215,255,.6) !important; box-shadow: 0 0 14px rgba(140,180,255,.25) !important; }
-.nv-tip { position: absolute; pointer-events: none; padding: 6px 10px; border-radius: 8px; background: rgba(5,8,20,.88); border: 1px solid rgba(170,200,255,.25); font-size: 12px; white-space: nowrap; z-index: 3; }
+.nv-tip { position: absolute; left: var(--nv-x, 0); top: var(--nv-y, 0); pointer-events: none; padding: 6px 10px; border-radius: 8px; background: rgba(5,8,20,.88); border: 1px solid rgba(170,200,255,.25); font-size: 12px; white-space: nowrap; z-index: 3; }
 .nv-tip small { display: block; color: #7f8db3; font-size: 10px; margin-top: 2px; }
 .nv-panel { position: absolute; left: 16px; bottom: 16px; width: 320px; max-width: calc(100% - 32px); max-height: 55%; overflow: auto; padding: 16px 18px; border-radius: 14px; background: rgba(6,9,22,.82); border: 1px solid rgba(160,190,255,.18); backdrop-filter: blur(10px); font-size: 12px; z-index: 2; }
 .nv-panel h2 { margin: 0 0 4px; font-size: 15px; font-weight: 500; color: #fff; padding-right: 18px; }
@@ -18,6 +19,6 @@
 .nv-panel a:hover { color: #fff; text-shadow: 0 0 8px #9fc3ff; }
 .nv-x { position: absolute; top: 10px; right: 12px; cursor: pointer; color: #7f8db3; }
 .nv-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.nv-lbl { position: absolute; font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: #cfdcff; text-shadow: 0 0 8px rgba(130,170,255,.9); white-space: nowrap; transform: translate(-50%,-150%); transition: opacity .3s; }
+.nv-lbl { position: absolute; left: var(--nv-x, 0); top: var(--nv-y, 0); opacity: var(--nv-o, 0); font-size: 10px; letter-spacing: .16em; text-transform: uppercase; color: #cfdcff; text-shadow: 0 0 8px rgba(130,170,255,.9); white-space: nowrap; transform: translate(-50%,-150%); transition: opacity .3s; }
 .nv-help { position: absolute; right: 16px; bottom: 14px; font-size: 10px; letter-spacing: .08em; color: #56607e; text-transform: uppercase; pointer-events: none; }
 .nv-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; letter-spacing: .3em; text-transform: uppercase; color: #7f8db3; pointer-events: none; }
