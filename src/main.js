@@ -5,6 +5,33 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { shellShader, nodeShader, pulseShader, dustShader, FinishShader } from './fx.js';
+
+const SHELL_COLOR = new THREE.Color(0.55, 0.68, 1.0);
+const TRAIL = 6;          // points per comet spark
+const CASCADE_SLOTS = 180; // sparks reserved for thought cascades
+const FAR = 1e4;          // parks unused sparks out of view
+
+// Synapses bow outward from the brain's centre, with a little sideways wobble
+function curveCtrl(pos, a, b, out) {
+  const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2], bx = pos[b * 3], by = pos[b * 3 + 1], bz = pos[b * 3 + 2];
+  const mx = (ax + bx) / 2, my = (ay + by) / 2, mz = (az + bz) / 2;
+  const dx = bx - ax, dy = by - ay, dz = bz - az, L = Math.hypot(dx, dy, dz);
+  let ox = mx, oy = my, oz = mz, ol = Math.hypot(ox, oy, oz);
+  if (ol < 1e-3) { ox = 0; oy = 1; oz = 0; ol = 1; }
+  ox /= ol; oy /= ol; oz /= ol;
+  let px = dy * oz - dz * oy, py = dz * ox - dx * oz, pz = dx * oy - dy * ox; const pl = Math.hypot(px, py, pz) || 1;
+  px /= pl; py /= pl; pz /= pl;
+  const h = Math.abs(Math.sin(a * 12.9898 + b * 78.233) * 43758.5453) % 1 - 0.5;
+  let cx = mx + ox * L * 0.22 + px * L * h * 0.3, cy = my + oy * L * 0.22 + py * L * h * 0.3, cz = mz + oz * L * 0.22 + pz * L * h * 0.3;
+  if (brainField(cx, cy, cz, false) > -0.02) { cx = mx + (cx - mx) * 0.35; cy = my + (cy - my) * 0.35; cz = mz + (cz - mz) * 0.35; }
+  out[0] = cx; out[1] = cy; out[2] = cz; return out;
+}
+function bezier(pos, a, b, c, t, out, o) {
+  const u = 1 - t, w0 = u * u, w1 = 2 * u * t, w2 = t * t;
+  for (let k = 0; k < 3; k++) out[o + k] = w0 * pos[a * 3 + k] + w1 * c[k] + w2 * pos[b * 3 + k];
+}
 
 const VIEW = 'neuron-brain-view';
 
@@ -108,11 +135,6 @@ function layout(n, adj, cl) {
   return { pos, csize };
 }
 
-const DOT = `
-  float d = length(gl_PointCoord - 0.5);
-  float core = smoothstep(0.5, 0.0, d);
-  float a = pow(core, 2.2) + 0.35 * pow(core, 0.8);`;
-
 /* ---------- the view ---------- */
 class NeuronBrainView extends ItemView {
   constructor(leaf, plugin) { super(leaf); this.plugin = plugin; this.G = null; this.selected = -1; }
@@ -182,14 +204,21 @@ class NeuronBrainView extends ItemView {
     controls.addEventListener('start', () => { this.camTarget = null; });
     const composer = this.composer = new EffectComposer(renderer);
     composer.addPass(new RenderPass(scene, camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.95, 0.55, 0.12);
-    composer.addPass(this.bloom); composer.addPass(new OutputPass());
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.85, 0.55, 0.16);
+    composer.addPass(this.bloom);
+    this.finish = new ShaderPass(FinishShader); this.finish.uniforms.uRes.value = new THREE.Vector2(1, 1);
+    composer.addPass(this.finish);
+    composer.addPass(new OutputPass());
     this.brain = new THREE.Group(); scene.add(this.brain);
+    // shared uniforms: intro grow-in and the click shockwave
+    this.fxU = { uIntro: { value: 0 }, rO: { value: new THREE.Vector3() }, rT: { value: 99 } };
     this.buildShell();
+    this.buildDust();
 
     const resize = () => {
       const w = this.wrap.clientWidth || 1, h = this.wrap.clientHeight || 1;
       camera.aspect = w / h; camera.updateProjectionMatrix(); renderer.setSize(w, h); composer.setSize(w, h);
+      this.finish.uniforms.uRes.value.set(w, h);
     };
     this.ro = new ResizeObserver(resize); this.ro.observe(this.wrap); resize();
 
@@ -211,24 +240,48 @@ class NeuronBrainView extends ItemView {
   }
 
   buildShell() {
-    const N = 26000, pos = new Float32Array(N * 3), rnd = new Float32Array(N);
-    let k = 0, guard = 0; seed = 99;
-    while (k < N && guard++ < 6e6) {
+    // glass-brain shell: surface points with normals (for rim light) and fold lines
+    const N = 42000, pos = new Float32Array(N * 3), rnd = new Float32Array(N), nrm = new Float32Array(N * 3), crease = new Float32Array(N);
+    let k = 0, guard = 0; seed = 99; const e = 0.01;
+    while (k < N && guard++ < 9e6) {
       const x = (rand() * 2 - 1) * 1.15, y = rand() * 2.1 - 1.2, z = (rand() * 2 - 1) * 1.3;
-      if (Math.abs(brainField(x, y, z)) < 0.012) { pos.set([x, y, z], k * 3); rnd[k] = rand(); k++; }
+      if (Math.abs(brainField(x, y, z)) >= 0.012) continue;
+      pos.set([x, y, z], k * 3); rnd[k] = rand();
+      const gx = brainField(x + e, y, z) - brainField(x - e, y, z), gy = brainField(x, y + e, z) - brainField(x, y - e, z), gz = brainField(x, y, z + e) - brainField(x, y, z - e);
+      const gl = Math.hypot(gx, gy, gz) || 1; nrm.set([gx / gl, gy / gl, gz / gl], k * 3);
+      crease[k] = 1 - Math.min(1, Math.abs(wrinkle(x, y, z)) / 0.3);
+      k++;
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0, k * 3), 3));
     g.setAttribute('rnd', new THREE.BufferAttribute(rnd.subarray(0, k), 1));
+    g.setAttribute('nrm', new THREE.BufferAttribute(nrm.subarray(0, k * 3), 3));
+    g.setAttribute('crease', new THREE.BufferAttribute(crease.subarray(0, k), 1));
     this.shellMat = new THREE.ShaderMaterial({
-      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() } },
-      vertexShader: `attribute float rnd; uniform float t; uniform float px; varying float vA;
-        void main(){ vec4 mv = modelViewMatrix*vec4(position,1.); gl_Position = projectionMatrix*mv;
-          gl_PointSize = px*(1.2+2.2*rnd)*(2.4/-mv.z); vA = 0.16+0.12*sin(t*0.8+rnd*40.);}`,
-      fragmentShader: `varying float vA; void main(){ ${DOT} gl_FragColor = vec4(vec3(0.55,0.68,1.0)*a*vA, 1.); }`,
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() }, color: { value: SHELL_COLOR }, ...this.fxU },
+      vertexShader: shellShader.vertex, fragmentShader: shellShader.fragment,
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
     });
     this.brain.add(new THREE.Points(g, this.shellMat));
+  }
+
+  buildDust() {
+    // drifting motes near the brain and faint stars far behind it
+    const N = 3200, pos = new Float32Array(N * 3), rnd = new Float32Array(N); seed = 7;
+    for (let i = 0; i < N; i++) {
+      const r = i < 1200 ? 1.5 + rand() * 1.2 : 4 + rand() * 6;
+      const u = rand() * 2 - 1, th = rand() * Math.PI * 2, s = Math.sqrt(1 - u * u);
+      pos.set([r * s * Math.cos(th), r * u, r * s * Math.sin(th)], i * 3); rnd[i] = rand();
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('rnd', new THREE.BufferAttribute(rnd, 1));
+    this.dustMat = new THREE.ShaderMaterial({
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() }, color: { value: new THREE.Color(0.55, 0.6, 1.0) } },
+      vertexShader: dustShader.vertex, fragmentShader: dustShader.fragment,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    this.dust = new THREE.Points(g, this.dustMat); this.scene.add(this.dust);
   }
 
   readVault() {
@@ -263,50 +316,69 @@ class NeuronBrainView extends ItemView {
       // neurons
       const geo = this.nodeGeo = new THREE.BufferGeometry();
       const size = new Float32Array(n), alpha = new Float32Array(n).fill(1), tint = new Float32Array(n * 3), ph = new Float32Array(n);
+      const hub = new Float32Array(n), flash = G.flash = new Float32Array(n);
       const maxDeg = Math.max(1, ...deg);
       for (let i = 0; i < n; i++) {
         size[i] = isHub[i] ? Math.min(30, 11 + 4 * Math.log2(csize[cl.of[i]] + 1)) : 2 + 5 * Math.sqrt(deg[i] / maxDeg);
-        const col = new THREE.Color().setHSL(0.55 + ((cl.of[i] * 0.618) % 1) * 0.2, 0.6, 0.8), w = isHub[i] ? 0.08 : 0.28;
+        // cyan through violet to magenta, kept mostly white
+        const col = new THREE.Color().setHSL(0.5 + ((cl.of[i] * 0.618) % 1) * 0.36, 0.75, 0.72), w = isHub[i] ? 0.12 : 0.4;
         tint.set([1 - w + w * col.r, 1 - w + w * col.g, 1 - w + w * col.b], i * 3); ph[i] = rand() * 6.28;
+        hub[i] = isHub[i];
       }
+      G.tint = tint;
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       geo.setAttribute('size', new THREE.BufferAttribute(size, 1));
       geo.setAttribute('alpha', new THREE.BufferAttribute(alpha, 1));
       geo.setAttribute('tint', new THREE.BufferAttribute(tint, 3));
       geo.setAttribute('ph', new THREE.BufferAttribute(ph, 1));
+      geo.setAttribute('hub', new THREE.BufferAttribute(hub, 1));
+      geo.setAttribute('flash', new THREE.BufferAttribute(flash, 1));
       this.nodeMat = this.nodeMat || new THREE.ShaderMaterial({
-        uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() } },
-        vertexShader: `attribute float size; attribute float alpha; attribute vec3 tint; attribute float ph; uniform float t; uniform float px;
-          varying float vA; varying vec3 vC;
-          void main(){ vec4 mv = modelViewMatrix*vec4(position,1.); gl_Position = projectionMatrix*mv;
-            gl_PointSize = px*size*(0.85+0.15*sin(t*1.3+ph))*(1.6/-mv.z); vA = alpha; vC = tint; }`,
-        fragmentShader: `varying float vA; varying vec3 vC; void main(){ ${DOT} if(a<0.01) discard; gl_FragColor = vec4(vC*a*vA*0.8,1.); }`,
+        uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() }, ...this.fxU },
+        vertexShader: nodeShader.vertex, fragmentShader: nodeShader.fragment,
         transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
       });
       G.points = new THREE.Points(geo, this.nodeMat); this.brain.add(G.points);
 
-      // synapses (hub spokes only show on click, or they'd white out the brain)
+      // synapses: curved arcs shaded between the two neurons' colours
+      // (hub spokes only show on click, or they'd white out the brain)
       const shown = G.shown = data.edges.filter(([a, b]) => deg[a] <= cl.cap && deg[b] <= cl.cap);
-      const ep = new Float32Array(shown.length * 6);
-      shown.forEach(([a, b], k) => { ep.set(pos.subarray(a * 3, a * 3 + 3), k * 6); ep.set(pos.subarray(b * 3, b * 3 + 3), k * 6 + 3); });
-      const eg = new THREE.BufferGeometry(); eg.setAttribute('position', new THREE.BufferAttribute(ep, 3));
-      const eOp = Math.min(0.14, 5 / Math.sqrt(shown.length + 1));
-      this.edgeLines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: 0x6f8fd8, transparent: true, opacity: eOp, blending: THREE.AdditiveBlending, depthWrite: false }));
+      G.adjLite = adj.map((list, i) => deg[i] > cl.cap ? [] : list.filter(j => deg[j] <= cl.cap));
+      const SEG = 8, ctrl = G.ctrl = new Float32Array(shown.length * 3), c3 = [0, 0, 0];
+      const ep = new Float32Array(shown.length * SEG * 6), ec = new Float32Array(shown.length * SEG * 6);
+      shown.forEach(([a, b], k) => {
+        curveCtrl(pos, a, b, c3); ctrl.set(c3, k * 3);
+        for (let s = 0; s < SEG; s++) {
+          const o = (k * SEG + s) * 6;
+          bezier(pos, a, b, c3, s / SEG, ep, o); bezier(pos, a, b, c3, (s + 1) / SEG, ep, o + 3);
+          for (let q = 0; q < 2; q++) { const u = (s + q) / SEG; for (let ch = 0; ch < 3; ch++) ec[o + q * 3 + ch] = (tint[a * 3 + ch] * (1 - u) + tint[b * 3 + ch] * u) * 0.32; }
+        }
+      });
+      const eg = new THREE.BufferGeometry();
+      eg.setAttribute('position', new THREE.BufferAttribute(ep, 3)); eg.setAttribute('color', new THREE.BufferAttribute(ec, 3));
+      const eOp = Math.min(0.12, 4 / Math.sqrt(shown.length + 1));
+      this.edgeLines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
       this.edgeLines.userData.base = eOp; this.brain.add(this.edgeLines);
-      this.hiLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xcfe0ff, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false }));
+      this.hiLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xd6e4ff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }));
       this.brain.add(this.hiLines);
 
-      // firing pulses
-      const P = Math.min(700, Math.max(60, shown.length / 8 | 0));
-      const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P * 3), 3));
+      // comet sparks: ambient ones roam the synapses, cascade slots carry chains of thought
+      const PA = shown.length ? Math.min(600, Math.max(60, shown.length / 10 | 0)) : 0, cap = PA + CASCADE_SLOTS;
+      const pg = new THREE.BufferGeometry(), fade = new Float32Array(cap * TRAIL), kind = new Float32Array(cap * TRAIL);
+      for (let s = 0; s < cap; s++) for (let k = 0; k < TRAIL; k++) { fade[s * TRAIL + k] = 1 - k / TRAIL; kind[s * TRAIL + k] = s >= PA ? 1 : 0; }
+      pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cap * TRAIL * 3).fill(FAR), 3));
+      pg.setAttribute('fade', new THREE.BufferAttribute(fade, 1)); pg.setAttribute('kind', new THREE.BufferAttribute(kind, 1));
       const pm = new THREE.ShaderMaterial({
-        uniforms: { px: { value: this.renderer.getPixelRatio() } },
-        vertexShader: `uniform float px; void main(){ vec4 mv = modelViewMatrix*vec4(position,1.); gl_Position = projectionMatrix*mv; gl_PointSize = px*5.*(1.6/-mv.z);}`,
-        fragmentShader: `void main(){ ${DOT} gl_FragColor = vec4(vec3(0.75,0.88,1.)*a,1.);} `,
+        uniforms: { px: { value: this.renderer.getPixelRatio() }, color: { value: new THREE.Color(0.7, 0.85, 1.0) }, hot: { value: new THREE.Color(1.0, 0.95, 0.9) } },
+        vertexShader: pulseShader.vertex, fragmentShader: pulseShader.fragment,
         transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
       });
-      this.pulse = { points: new THREE.Points(pg, pm), list: Array.from({ length: P }, () => ({ e: (rand() * shown.length) | 0, t: rand(), s: 0.25 + rand() * 0.6 })), focus: null };
-      if (shown.length) this.brain.add(this.pulse.points);
+      const slots = Array.from({ length: cap }, (_, s) => s < PA
+        ? { alive: true, e: (rand() * shown.length) | 0, t: rand(), s: 0.25 + rand() * 0.55, c: [0, 0, 0] }
+        : { alive: false, t: 0, s: 0.9, c: [0, 0, 0] });
+      slots.forEach(p => { if (p.alive) { [p.a, p.b] = shown[p.e]; p.c = Array.from(ctrl.subarray(p.e * 3, p.e * 3 + 3)); } });
+      this.pulse = { points: new THREE.Points(pg, pm), slots, PA, focus: null, nextThought: 1.5 };
+      this.brain.add(this.pulse.points);
 
       // labels for the biggest clusters
       const top = hubOf.map((h, c) => ({ h, c })).filter(o => o.h >= 0 && csize[o.c] >= 4).sort((a, b) => csize[b.c] - csize[a.c]).slice(0, 14);
@@ -315,6 +387,7 @@ class NeuronBrainView extends ItemView {
       this.stats.setText(`${this.app.vault.getName()} · ${n} notes · ${data.edges.length} synapses · ${cl.count} clusters`);
       this.datalist.empty(); G.names.slice().sort().forEach(s => this.datalist.createEl('option', { value: s }));
       this.closePanel();
+      this.introT0 = this.clock.elapsedTime; // replay the grow-in
       this.loading.hide();
     }, 30);
   }
@@ -348,10 +421,16 @@ class NeuronBrainView extends ItemView {
     const a = this.nodeGeo.attributes.alpha, nb = new Set(G.adj[i]); nb.add(i);
     for (let k = 0; k < G.n; k++) a.array[k] = nb.has(k) ? 1.25 : (G.cl.of[k] === G.cl.of[i] ? 0.28 : 0.1);
     a.array[i] = 2; a.needsUpdate = true;
-    const hp = new Float32Array(G.adj[i].length * 6);
-    G.adj[i].forEach((j, k) => { hp.set(G.pos.subarray(i * 3, i * 3 + 3), k * 6); hp.set(G.pos.subarray(j * 3, j * 3 + 3), k * 6 + 3); });
+    const SEG = 10, hp = new Float32Array(G.adj[i].length * SEG * 6), c3 = [0, 0, 0];
+    G.adj[i].forEach((j, k) => {
+      curveCtrl(G.pos, i, j, c3);
+      for (let s = 0; s < SEG; s++) { const o = (k * SEG + s) * 6; bezier(G.pos, i, j, c3, s / SEG, hp, o); bezier(G.pos, i, j, c3, (s + 1) / SEG, hp, o + 3); }
+    });
     this.hiLines.geometry.dispose(); this.hiLines.geometry = new THREE.BufferGeometry(); this.hiLines.geometry.setAttribute('position', new THREE.BufferAttribute(hp, 3));
     this.edgeLines.material.opacity = this.edgeLines.userData.base * 0.3; this.pulse.focus = i;
+    // shockwave of light from the chosen neuron, and a burst of thought along its synapses
+    this.fxU.rO.value.fromArray(G.pos, i * 3); this.rippleT0 = this.clock.elapsedTime;
+    G.flash[i] = 1.5; G.adj[i].slice(0, 24).forEach(j => this.spawnSpark(i, j, 2));
     const p = new THREE.Vector3().fromArray(G.pos, i * 3), dir = this.camera.position.clone().sub(this.controls.target).normalize();
     this.camTarget = { target: p, pos: p.clone().add(dir.multiplyScalar(0.9)) }; this.controls.autoRotate = false;
 
@@ -381,24 +460,70 @@ class NeuronBrainView extends ItemView {
     this.controls.autoRotate = true;
   }
 
+  // send a bright spark from neuron a to b; depth limits how far a chain of thought spreads
+  spawnSpark(a, b, depth) {
+    const P = this.pulse; if (!P) return;
+    for (let s = P.PA; s < P.slots.length; s++) {
+      const p = P.slots[s]; if (p.alive) continue;
+      p.alive = true; p.a = a; p.b = b; p.t = 0; p.s = 0.7 + rand() * 0.5; p.depth = depth;
+      curveCtrl(this.G.pos, a, b, p.c); return;
+    }
+  }
+
   frame() {
     const dt = Math.min(this.clock.getDelta(), 0.05), t = this.clock.elapsedTime, G = this.G;
-    this.shellMat.uniforms.t.value = t; if (this.nodeMat) this.nodeMat.uniforms.t.value = t;
+    this.shellMat.uniforms.t.value = t; this.dustMat.uniforms.t.value = t; this.finish.uniforms.uTime.value = t;
+    if (this.nodeMat) this.nodeMat.uniforms.t.value = t;
+    const intro = this.introT0 === undefined ? 0 : Math.min(1, (t - this.introT0) / 2.8);
+    this.fxU.uIntro.value = intro;
+    this.fxU.rT.value = this.rippleT0 === undefined ? 99 : t - this.rippleT0;
+    this.brain.scale.setScalar(1 + 0.006 * Math.sin(t * 0.6)); // the brain breathes
+    this.dust.rotation.y = -t * 0.01;
+    if (this.edgeLines && this.selected < 0) this.edgeLines.material.opacity = this.edgeLines.userData.base * intro * intro;
     if (this.camTarget) {
       this.controls.target.lerp(this.camTarget.target, 0.06); this.camera.position.lerp(this.camTarget.pos, 0.06);
       if (this.camera.position.distanceTo(this.camTarget.pos) < 0.005) this.camTarget = null;
     }
-    if (G && this.pulse && G.shown.length) {
-      const arr = this.pulse.points.geometry.attributes.position.array, f = this.pulse.focus;
-      this.pulse.list.forEach((p, k) => {
+    if (G && this.pulse) {
+      const P = this.pulse, arr = P.points.geometry.attributes.position.array, f = P.focus;
+      // now and then a neuron fires on its own and the thought spreads
+      if (intro >= 1 && (P.nextThought -= dt) <= 0) {
+        P.nextThought = 0.8 + rand() * 1.6;
+        for (let tries = 0; tries < 8; tries++) {
+          const i = (rand() * G.n) | 0, nb = G.adjLite[i];
+          if (!nb.length) continue;
+          G.flash[i] = 1.2;
+          for (let k = 0; k < Math.min(4, nb.length); k++) this.spawnSpark(i, nb[(rand() * nb.length) | 0], 1);
+          break;
+        }
+      }
+      P.slots.forEach((p, s) => {
+        const o = s * TRAIL * 3;
+        if (!p.alive || intro < 0.6) { for (let k = 0; k < TRAIL * 3; k++) arr[o + k] = FAR; return; }
         p.t += dt * p.s;
-        if (p.t >= 1) { p.t = 0; p.s = 0.25 + rand() * 0.6;
-          if (f !== null && G.adj[f].length && rand() < 0.6) { p.e = -1; p.a = f; p.b = G.adj[f][(rand() * G.adj[f].length) | 0]; }
-          else p.e = (rand() * G.shown.length) | 0; }
-        const [a, b] = p.e >= 0 ? G.shown[p.e] : [p.a, p.b];
-        for (let c = 0; c < 3; c++) arr[k * 3 + c] = G.pos[a * 3 + c] + (G.pos[b * 3 + c] - G.pos[a * 3 + c]) * p.t;
+        if (p.t >= 1) {
+          if (s < P.PA) { // ambient spark: hop to another synapse (or around the selected neuron)
+            p.t = 0; p.s = 0.25 + rand() * 0.55;
+            if (f !== null && G.adj[f].length && rand() < 0.6) { p.a = f; p.b = G.adj[f][(rand() * G.adj[f].length) | 0]; curveCtrl(G.pos, p.a, p.b, p.c); }
+            else if (G.shown.length) { p.e = (rand() * G.shown.length) | 0; [p.a, p.b] = G.shown[p.e]; p.c[0] = G.ctrl[p.e * 3]; p.c[1] = G.ctrl[p.e * 3 + 1]; p.c[2] = G.ctrl[p.e * 3 + 2]; }
+          } else { // cascade spark arrived: light the neuron and maybe keep the thought going
+            p.alive = false; G.flash[p.b] = Math.max(G.flash[p.b], 1);
+            if (p.depth < 4) { const nb = G.adjLite[p.b]; for (let k = 0; k < Math.min(3, nb.length); k++) if (rand() < 0.5) { const j = nb[(rand() * nb.length) | 0]; if (j !== p.a) this.spawnSpark(p.b, j, p.depth + 1); } }
+            for (let k = 0; k < TRAIL * 3; k++) arr[o + k] = FAR; return;
+          }
+        }
+        const gap = s < P.PA ? 0.035 : 0.045;
+        for (let k = 0; k < TRAIL; k++) {
+          const tt = p.t - k * gap;
+          if (tt < 0) { arr[o + k * 3] = arr[o + k * 3 + 1] = arr[o + k * 3 + 2] = FAR; continue; }
+          bezier(G.pos, p.a, p.b, p.c, tt, arr, o + k * 3);
+        }
       });
-      this.pulse.points.geometry.attributes.position.needsUpdate = true;
+      P.points.geometry.attributes.position.needsUpdate = true;
+      // neurons cool down after firing
+      let any = false; const decay = Math.exp(-dt * 2.6);
+      for (let i = 0; i < G.n; i++) if (G.flash[i] > 0.001) { G.flash[i] *= decay; any = true; }
+      if (any) this.nodeGeo.attributes.flash.needsUpdate = true;
     }
     this.controls.update();
     if (G && this.labels) {

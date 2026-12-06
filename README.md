@@ -6,9 +6,12 @@ See your vault as a living brain. Every note is a glowing neuron floating inside
 
 ## Features
 
-- **3D brain view** – a faint, glowing brain shell (hemispheres, folds, cerebellum and brain stem) with your notes inside it.
-- **Idea clusters** – notes are grouped by how they link to each other. Each cluster has a large, bright core neuron (its most-linked note), and the biggest clusters are labelled.
-- **Firing synapses** – your links are drawn as faint lines with pulses of light running along them.
+- **Glass brain** – a holographic brain shell (hemispheres, folds, cerebellum and brain stem) that glows brightest along its edges, with your notes floating inside.
+- **Thought cascades** – every so often a neuron fires and the signal ripples outward through its neighbours, lighting them up as it goes.
+- **Shockwave on click** – choosing a neuron sends a wave of light across the brain and a burst of sparks along its synapses.
+- **Grow-in intro** – neurons burst out from the centre when the view opens, among drifting dust and distant stars.
+- **Idea clusters** – notes are grouped by how they link to each other. Each cluster has a bright, star-flared core neuron (its most-linked note), and the biggest clusters are labelled.
+- **Firing synapses** – your links are curved arcs shaded between the colours of the notes they join, with comet-tailed sparks running along them.
 - **Trace a thought** – click a neuron to fly to it and light up everything it links to. A side panel lists those notes so you can hop between them.
 - **Open notes** – use the **Open note** button in the panel, or Ctrl/Cmd-click a neuron, to open it in a new tab.
 - **Search** – jump to any note by name.
