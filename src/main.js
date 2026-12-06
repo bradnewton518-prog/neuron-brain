@@ -9,7 +9,8 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { shellShader, nodeShader, pulseShader, dustShader, FinishShader } from './fx.js';
 
 const SHELL_COLOR = new THREE.Color(0.55, 0.68, 1.0);
-const TRAIL = 6;          // points per comet spark
+const EDGE_BLUE = [0.44, 0.56, 0.85]; // the original synapse colour
+const TRAIL = 9;         // points per comet spark
 const CASCADE_SLOTS = 180; // sparks reserved for thought cascades
 const FAR = 1e4;          // parks unused sparks out of view
 
@@ -345,28 +346,37 @@ class NeuronBrainView extends ItemView {
 
       // synapses: curved arcs shaded between the two neurons' colours
       // (hub spokes only show on click, or they'd white out the brain)
-      const shown = G.shown = data.edges.filter(([a, b]) => deg[a] <= cl.cap && deg[b] <= cl.cap);
+      // Big vaults draw a steady sample of links so each line stays distinct instead of
+      // blurring into haze; every link of a neuron still appears when you click it.
+      const lite = data.edges.filter(([a, b]) => deg[a] <= cl.cap && deg[b] <= cl.cap);
+      const keep = Math.min(1, 4000 / (lite.length || 1));
+      const shown = G.shown = keep >= 1 ? lite : lite.filter(([a, b]) => (Math.abs(Math.sin(a * 91.17 + b * 47.53) * 24634.6345) % 1) < keep);
       G.adjLite = adj.map((list, i) => deg[i] > cl.cap ? [] : list.filter(j => deg[j] <= cl.cap));
       const SEG = 8, ctrl = G.ctrl = new Float32Array(shown.length * 3), c3 = [0, 0, 0];
       const ep = new Float32Array(shown.length * SEG * 6), ec = new Float32Array(shown.length * SEG * 6);
       shown.forEach(([a, b], k) => {
         curveCtrl(pos, a, b, c3); ctrl.set(c3, k * 3);
+        // short links inside a cluster pile up into a white blur, so they stay faint;
+        // longer links reaching between clusters glow as visible lines
+        const L = Math.hypot(pos[a * 3] - pos[b * 3], pos[a * 3 + 1] - pos[b * 3 + 1], pos[a * 3 + 2] - pos[b * 3 + 2]);
+        const x = Math.min(1, Math.max(0, (L - 0.06) / 0.35)), bright = 0.25 + 0.75 * x * x * (3 - 2 * x);
         for (let s = 0; s < SEG; s++) {
           const o = (k * SEG + s) * 6;
           bezier(pos, a, b, c3, s / SEG, ep, o); bezier(pos, a, b, c3, (s + 1) / SEG, ep, o + 3);
-          for (let q = 0; q < 2; q++) { const u = (s + q) / SEG; for (let ch = 0; ch < 3; ch++) ec[o + q * 3 + ch] = (tint[a * 3 + ch] * (1 - u) + tint[b * 3 + ch] * u) * 0.32; }
+          // blue-tinted like the original lines, with a hint of each neuron's colour
+          for (let q = 0; q < 2; q++) { const u = (s + q) / SEG; for (let ch = 0; ch < 3; ch++) ec[o + q * 3 + ch] = (tint[a * 3 + ch] * (1 - u) + tint[b * 3 + ch] * u) * EDGE_BLUE[ch] * bright; }
         }
       });
       const eg = new THREE.BufferGeometry();
       eg.setAttribute('position', new THREE.BufferAttribute(ep, 3)); eg.setAttribute('color', new THREE.BufferAttribute(ec, 3));
-      const eOp = Math.min(0.12, 4 / Math.sqrt(shown.length + 1));
+      const eOp = Math.min(0.2, 6 / Math.sqrt(shown.length + 1));
       this.edgeLines = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
       this.edgeLines.userData.base = eOp; this.brain.add(this.edgeLines);
       this.hiLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xd6e4ff, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }));
       this.brain.add(this.hiLines);
 
       // comet sparks: ambient ones roam the synapses, cascade slots carry chains of thought
-      const PA = shown.length ? Math.min(600, Math.max(60, shown.length / 10 | 0)) : 0, cap = PA + CASCADE_SLOTS;
+      const PA = shown.length ? Math.min(500, Math.max(60, shown.length / 8 | 0)) : 0, cap = PA + CASCADE_SLOTS;
       const pg = new THREE.BufferGeometry(), fade = new Float32Array(cap * TRAIL), kind = new Float32Array(cap * TRAIL);
       for (let s = 0; s < cap; s++) for (let k = 0; k < TRAIL; k++) { fade[s * TRAIL + k] = 1 - k / TRAIL; kind[s * TRAIL + k] = s >= PA ? 1 : 0; }
       pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cap * TRAIL * 3).fill(FAR), 3));
@@ -515,7 +525,7 @@ class NeuronBrainView extends ItemView {
             for (let k = 0; k < TRAIL * 3; k++) arr[o + k] = FAR; return;
           }
         }
-        const gap = s < P.PA ? 0.035 : 0.045;
+        const gap = s < P.PA ? 0.05 : 0.06;
         for (let k = 0; k < TRAIL; k++) {
           const tt = p.t - k * gap;
           if (tt < 0) { arr[o + k * 3] = arr[o + k * 3 + 1] = arr[o + k * 3 + 2] = FAR; continue; }

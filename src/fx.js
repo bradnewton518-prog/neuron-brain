@@ -85,7 +85,7 @@ export const pulseShader = {
     void main() {
       vec4 mv = modelViewMatrix * vec4(position, 1.0);
       gl_Position = projectionMatrix * mv;
-      gl_PointSize = px * (kind > 0.5 ? 7.5 : 4.5) * (0.35 + 0.65 * fade) * (1.6 / -mv.z);
+      gl_PointSize = px * (kind > 0.5 ? 9.0 : 6.5) * (0.35 + 0.65 * fade) * (1.6 / -mv.z);
       vF = fade; vK = kind;
     }`,
   fragment: `
