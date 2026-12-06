@@ -326,6 +326,9 @@ class NeuronBrainView extends ItemView {
         hub[i] = isHub[i];
       }
       G.tint = tint;
+      // "big" neurons (cluster cores and the most-linked notes) never flash from random cascades
+      const degCut = deg.slice().sort((x, y) => y - x)[Math.floor(n * 0.03)] || Infinity;
+      G.big = Uint8Array.from({ length: n }, (_, i) => isHub[i] || deg[i] >= degCut ? 1 : 0);
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       geo.setAttribute('size', new THREE.BufferAttribute(size, 1));
       geo.setAttribute('alpha', new THREE.BufferAttribute(alpha, 1));
@@ -491,7 +494,7 @@ class NeuronBrainView extends ItemView {
         P.nextThought = 0.8 + rand() * 1.6;
         for (let tries = 0; tries < 8; tries++) {
           const i = (rand() * G.n) | 0, nb = G.adjLite[i];
-          if (!nb.length) continue;
+          if (!nb.length || G.big[i]) continue; // big neurons stay calm unless clicked
           G.flash[i] = 1.2;
           for (let k = 0; k < Math.min(4, nb.length); k++) this.spawnSpark(i, nb[(rand() * nb.length) | 0], 1);
           break;
@@ -507,7 +510,7 @@ class NeuronBrainView extends ItemView {
             if (f !== null && G.adj[f].length && rand() < 0.6) { p.a = f; p.b = G.adj[f][(rand() * G.adj[f].length) | 0]; curveCtrl(G.pos, p.a, p.b, p.c); }
             else if (G.shown.length) { p.e = (rand() * G.shown.length) | 0; [p.a, p.b] = G.shown[p.e]; p.c[0] = G.ctrl[p.e * 3]; p.c[1] = G.ctrl[p.e * 3 + 1]; p.c[2] = G.ctrl[p.e * 3 + 2]; }
           } else { // cascade spark arrived: light the neuron and maybe keep the thought going
-            p.alive = false; G.flash[p.b] = Math.max(G.flash[p.b], 1);
+            p.alive = false; if (!G.big[p.b]) G.flash[p.b] = Math.max(G.flash[p.b], 1);
             if (p.depth < 4) { const nb = G.adjLite[p.b]; for (let k = 0; k < Math.min(3, nb.length); k++) if (rand() < 0.5) { const j = nb[(rand() * nb.length) | 0]; if (j !== p.a) this.spawnSpark(p.b, j, p.depth + 1); } }
             for (let k = 0; k < TRAIL * 3; k++) arr[o + k] = FAR; return;
           }
