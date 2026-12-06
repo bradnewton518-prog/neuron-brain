@@ -8,6 +8,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { shellShader, nodeShader, pulseShader, arteryShader, heartShader, dustShader, FinishShader } from './fx.js';
 import { sampleHeart, insideChambers, AORTA_ROOT, AORTA_UP, AORTA_ARCH, CAROTIDS } from './heart.js';
+import { LUNG_C, HILUM, TRACHEA, oneLung, sampleLung, bronchi, insideLung } from './lungs.js';
 
 const SHELL_COLOR = new THREE.Color(0.55, 0.68, 1.0);
 const EDGE_BLUE = [0.44, 0.56, 0.85]; // the original synapse colour
@@ -22,6 +23,11 @@ const VIEW_CENTER = new THREE.Vector3(0, -0.72, 0), VIEW_DIST = 3.8;
 const BEAT_T = 1.05;       // seconds per heartbeat
 const ART_S = 160;         // samples along each artery
 const BLOB_TRAIL = 7, BLOB_SLOTS = 48;
+const BREATH_T = 4.2;      // seconds per breath (about four heartbeats)
+const O2_TRAIL = 6, O2_SLOTS = 24;
+const FRESH_DAYS = 14;     // notes edited this recently count as fresh air
+// where blood from each lung enters the heart (pulmonary veins), and the left atrium it fills
+const PULM_VEIN = [[-0.12, 0.56, -0.85], [0.95, 0.6, -0.7]], LEFT_ATRIUM = [0.36, 0.55, -0.38];
 // a real cardiac cycle: the atria kick first, then the ventricles squeeze (systole) and relax
 const atrialKick = ph => Math.exp(-Math.pow((ph - 0.03) / 0.06, 2));
 const systole = ph => ph > 0.1 && ph < 0.48 ? Math.pow(Math.sin(Math.PI * (ph - 0.1) / 0.38), 2) : 0;
@@ -230,6 +236,7 @@ class NeuronBrainView extends ItemView {
     this.fxU = { uIntro: { value: 0 }, rO: { value: new THREE.Vector3() }, rT: { value: 99 } };
     this.buildShell();
     this.buildHeart();
+    this.buildLungs();
     this.buildDust();
     this.vessels = new THREE.Group(); scene.add(this.vessels);
 
@@ -314,6 +321,98 @@ class NeuronBrainView extends ItemView {
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
     });
     this.heart.add(new THREE.Points(ig, this.heartHaze));
+  }
+
+  buildLungs() {
+    // two breathing lungs with a glowing bronchial tree, and the windpipe joining them
+    seed = 777;
+    this.lungMat = new THREE.ShaderMaterial({
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 1.25 }, color: { value: new THREE.Color(0.95, 0.55, 0.75) },
+        uIntro: this.fxU.uIntro, rO: { value: new THREE.Vector3(99, 99, 99) }, rT: { value: 99 } },
+      vertexShader: shellShader.vertex, fragmentShader: shellShader.fragment,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    this.bronchMat = new THREE.ShaderMaterial({
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 0.9 }, uIntro: this.fxU.uIntro, beat: { value: 0 },
+        colA: { value: new THREE.Color(0.85, 0.8, 1.0) }, colB: { value: new THREE.Color(1.0, 0.55, 0.78) } },
+      vertexShader: arteryShader.vertex, fragmentShader: arteryShader.fragment,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    // points scattered along tube segments [x0,y0,z0,x1,y1,z1,depth]; offset makes them local to a lung
+    const tubePoints = (segs, off) => {
+      const P = [], U = [], R = [];
+      for (const sg of segs) {
+        const len = Math.hypot(sg[3] - sg[0], sg[4] - sg[1], sg[5] - sg[2]), n = Math.max(4, len * 520 | 0), r = 0.014 * Math.max(0.25, 1 - sg[6] / 7);
+        for (let q = 0; q < n; q++) {
+          const f = rand();
+          P.push(sg[0] + (sg[3] - sg[0]) * f + gauss() * r - off[0], sg[1] + (sg[4] - sg[1]) * f + gauss() * r - off[1], sg[2] + (sg[5] - sg[2]) * f + gauss() * r - off[2]);
+          U.push(Math.min(1, sg[6] / 7)); R.push(rand());
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P), 3));
+      g.setAttribute('u', new THREE.BufferAttribute(new Float32Array(U), 1)); g.setAttribute('rnd', new THREE.BufferAttribute(new Float32Array(R), 1));
+      return new THREE.Points(g, this.bronchMat);
+    };
+    this.lungs = [0, 1].map(i => {
+      const L = sampleLung(i, 9000, rand), g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(L.pos, 3)); g.setAttribute('rnd', new THREE.BufferAttribute(L.rnd, 1));
+      g.setAttribute('nrm', new THREE.BufferAttribute(L.nrm, 3)); g.setAttribute('crease', new THREE.BufferAttribute(L.crease, 1));
+      const group = new THREE.Group(); group.position.fromArray(LUNG_C[i]);
+      group.add(new THREE.Points(g, this.lungMat));
+      group.add(tubePoints(bronchi(i, rand), LUNG_C[i]));
+      this.scene.add(group);
+      return { group };
+    });
+    // windpipe down to where it forks, then a main bronchus into each lung
+    const air = [[...TRACHEA[0], ...TRACHEA[1], 0], [...TRACHEA[1], ...HILUM[0], 0.5], [...TRACHEA[1], ...HILUM[1], 0.5]];
+    this.airway = tubePoints(air.map(sg => sg.slice(0, 6).concat(sg[6])), [0, 0, 0]);
+    this.scene.add(this.airway);
+  }
+
+  // oxygen routes: from a lung into the heart, out the aorta and up to each fresh note in the brain
+  buildOxygen(G) {
+    this.o2 = null; G.o2 = [];
+    G.fresh.forEach((f, fi) => {
+      const i = fi % 2, c = LUNG_C[i]; let src = c.slice();
+      for (let t = 0; t < 200; t++) { const q = [c[0] + (rand() - 0.5) * 0.6, c[1] + (rand() - 0.5) * 0.9, c[2] + (rand() - 0.5) * 0.6]; if (oneLung(...q, i) < -0.06) { src = q; break; } }
+      const jx = (rand() - 0.5) * 0.12, jz = (rand() - 0.5) * 0.14;
+      const stemTop = new THREE.Vector3(jx * 0.7, -0.55, -0.38 + jz * 0.7), tgt = new THREE.Vector3().fromArray(G.pos, f * 3);
+      const mid = stemTop.clone().lerp(tgt, 0.5); mid.y += 0.15;
+      const pts = [new THREE.Vector3(...src), new THREE.Vector3(...HILUM[i]), heartAt(PULM_VEIN[i]), heartAt(LEFT_ATRIUM), heartAt(AORTA_ROOT), heartAt(AORTA_UP), heartAt(AORTA_ARCH), heartAt(CAROTIDS[fi % 3]),
+        new THREE.Vector3(jx * 0.5, -1.24, -0.33 + jz * 0.5), new THREE.Vector3(jx, -1.1, -0.38 + jz), stemTop, mid, tgt];
+      const sp = new THREE.CatmullRomCurve3(pts, false, 'centripetal').getSpacedPoints(ART_S - 1);
+      const sm = new Float32Array(ART_S * 3); sp.forEach((p, k) => p.toArray(sm, k * 3));
+      G.o2.push({ note: f, s: sm });
+    });
+    if (!G.o2.length) return;
+    const bg = new THREE.BufferGeometry(), fade = new Float32Array(O2_SLOTS * O2_TRAIL), kind = new Float32Array(O2_SLOTS * O2_TRAIL).fill(1);
+    for (let s = 0; s < O2_SLOTS; s++) for (let k = 0; k < O2_TRAIL; k++) fade[s * O2_TRAIL + k] = 1 - k / O2_TRAIL;
+    bg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(O2_SLOTS * O2_TRAIL * 3).fill(FAR), 3));
+    bg.setAttribute('fade', new THREE.BufferAttribute(fade, 1)); bg.setAttribute('kind', new THREE.BufferAttribute(kind, 1));
+    this.o2Mat = this.o2Mat || new THREE.ShaderMaterial({
+      uniforms: { px: { value: this.renderer.getPixelRatio() }, uSize: { value: 1.25 }, color: { value: new THREE.Color(0.55, 0.92, 1.0) }, hot: { value: new THREE.Color(0.95, 1.0, 1.0) } },
+      vertexShader: pulseShader.vertex, fragmentShader: pulseShader.fragment,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    const pts = new THREE.Points(bg, this.o2Mat); pts.frustumCulled = false; this.vessels.add(pts);
+    this.o2 = { points: pts, slots: Array.from({ length: O2_SLOTS }, () => ({ alive: false, x: 0, dur: 3, path: null })), n: 0 };
+  }
+
+  // a breath in: oxygen sets off from the lungs toward a couple of fresh notes
+  inhale() {
+    const G = this.G, O = this.o2; if (!G || !O) return;
+    for (let k = 0; k < 2; k++) {
+      const path = G.o2[(O.n++) % G.o2.length], p = O.slots.find(q => !q.alive); if (!p) return;
+      p.alive = true; p.x = -k * 0.08; p.dur = 3.0 + rand() * 0.6; p.path = path;
+    }
+  }
+
+  // oxygen reached a fresh note: it lights up and passes the thought on
+  oxygenate(i) {
+    const G = this.G, nb = G.adjLite[i];
+    if (!G.big[i]) G.flash[i] = Math.max(G.flash[i], 1.3);
+    for (let k = 0; k < Math.min(4, nb.length); k++) this.spawnSpark(i, nb[(rand() * nb.length) | 0], 2);
   }
 
   // arteries from each core note to the clusters it feeds, plus the pulses that ride them
@@ -420,7 +519,7 @@ class NeuronBrainView extends ItemView {
       const i = idx.get(src); if (i === undefined) continue;
       for (const dst in rl[src]) { const j = idx.get(dst); if (j !== undefined && j !== i) set.add(Math.min(i, j) * 1e6 + Math.max(i, j)); }
     }
-    return { paths: files.map(f => f.path), names: files.map(f => f.basename), edges: [...set].map(v => [Math.floor(v / 1e6), v % 1e6]) };
+    return { paths: files.map(f => f.path), names: files.map(f => f.basename), mtimes: files.map(f => f.stat?.mtime || 0), edges: [...set].map(v => [Math.floor(v / 1e6), v % 1e6]) };
   }
 
   build() {
@@ -445,10 +544,18 @@ class NeuronBrainView extends ItemView {
         const K = cores.length, ang = k / K * Math.PI * 2 + 0.4, r = K === 1 ? 0 : 0.3;
         heartWorld(0.08 + r * Math.cos(ang), -0.15 + r * Math.sin(ang) * 0.9, 0.08 + (k % 2 ? 0.1 : -0.1)).toArray(pos, i * 3);
       });
+      // lungs: orphan notes (no links at all) breathe out there; fresh notes get oxygen breathed in
+      const isOrphan = new Uint8Array(n), orphans = [];
+      for (let i = 0; i < n; i++) if (deg[i] === 0 && !isCore[i]) { isOrphan[i] = 1; orphans.push(i); insideLung(rand).forEach((v, k) => pos[i * 3 + k] = v); }
+      const recent = byDeg.filter(i => !isCore[i] && !isOrphan[i]).sort((a, b) => data.mtimes[b] - data.mtimes[a]);
+      const cutoff = Date.now() - FRESH_DAYS * 864e5;
+      let fresh = recent.filter(i => data.mtimes[i] >= cutoff).slice(0, 24);
+      if (fresh.length < 6) fresh = recent.slice(0, 8);
+      const isFresh = new Uint8Array(n); fresh.forEach(i => isFresh[i] = 1);
       const hubOf = new Array(cl.count).fill(-1);
-      for (let i = 0; i < n; i++) { if (isCore[i]) continue; const c = cl.of[i]; if (hubOf[c] < 0 || deg[i] > deg[hubOf[c]]) hubOf[c] = i; }
+      for (let i = 0; i < n; i++) { if (isCore[i] || isOrphan[i]) continue; const c = cl.of[i]; if (hubOf[c] < 0 || deg[i] > deg[hubOf[c]]) hubOf[c] = i; }
       const isHub = new Uint8Array(n); hubOf.forEach(h => h >= 0 && (isHub[h] = 1)); cores.forEach(i => isHub[i] = 1);
-      const G = this.G = { n, names: data.names, paths: data.paths, edges: data.edges, adj, pos, deg, cl, hubOf, isHub, csize, cores, isCore };
+      const G = this.G = { n, names: data.names, paths: data.paths, edges: data.edges, adj, pos, deg, cl, hubOf, isHub, csize, cores, isCore, orphans, isOrphan, fresh, isFresh, mtimes: data.mtimes };
 
       // neurons
       const geo = this.nodeGeo = new THREE.BufferGeometry();
@@ -462,6 +569,8 @@ class NeuronBrainView extends ItemView {
         tint.set([1 - w + w * col.r, 1 - w + w * col.g, 1 - w + w * col.b], i * 3); ph[i] = rand() * 6.28;
         hub[i] = isHub[i];
         if (isCore[i]) { size[i] = 20; tint.set([1.0, 0.72, 0.74], i * 3); }
+        else if (isOrphan[i]) { size[i] = 2.6; tint.set([0.62, 0.62, 0.8], i * 3); }
+        else if (isFresh[i]) tint.set([0.8, 0.97, 1.0], i * 3);
       }
       G.tint = tint;
       // "big" neurons (cluster cores and the most-linked notes) never flash from random cascades
@@ -539,8 +648,9 @@ class NeuronBrainView extends ItemView {
         ...cores.map(i => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl nv-core', text: G.names[i] }), i })),
         ...top.map(({ h }) => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl', text: G.names[h] }), i: h }))];
       this.buildVessels(G);
+      this.buildOxygen(G);
 
-      this.stats.setText(`${this.app.vault.getName()} · ${n} notes · ${data.edges.length} synapses · ${cl.count} clusters · ${cores.length} core functions`);
+      this.stats.setText(`${this.app.vault.getName()} · ${n} notes · ${data.edges.length} synapses · ${cl.count} clusters · ${cores.length} core functions · ${fresh.length} fresh · ${orphans.length} unlinked`);
       this.datalist.empty(); G.names.slice().sort().forEach(s => this.datalist.createEl('option', { value: s }));
       this.closePanel();
       this.introT0 = this.clock.elapsedTime; // replay the grow-in
@@ -565,9 +675,16 @@ class NeuronBrainView extends ItemView {
     const canvas = this.renderer.domElement;
     if (i < 0) { this.tip.hide(); canvas.removeClass('nv-hovering'); return; }
     this.tip.empty(); this.tip.setText(this.G.names[i]);
-    this.tip.createEl('small', { text: `${this.G.deg[i]} synapses${this.G.isCore[i] ? ' · core function' : this.G.isHub[i] ? ' · cluster core' : ''}` });
+    this.tip.createEl('small', { text: this.describe(i) });
     this.tip.setCssProps({ '--nv-x': `${e.clientX - r.left + 14}px`, '--nv-y': `${e.clientY - r.top + 10}px` }); this.tip.show();
     canvas.addClass('nv-hovering');
+  }
+
+  describe(i) {
+    const G = this.G, days = Math.max(0, Math.round((Date.now() - G.mtimes[i]) / 864e5));
+    if (G.isOrphan[i]) return 'no links yet · breathing out in the lungs';
+    const tag = G.isCore[i] ? ' · core function' : G.isFresh[i] ? ` · fresh air, edited ${days === 0 ? 'today' : days + 'd ago'}` : G.isHub[i] ? ' · cluster core' : '';
+    return `${G.deg[i]} synapses${tag}`;
   }
 
   openNote(i) { this.app.workspace.openLinkText(this.G.paths[i], '', 'tab'); }
@@ -596,6 +713,7 @@ class NeuronBrainView extends ItemView {
     const hub = G.hubOf[G.cl.of[i]];
     panel.createDiv({ cls: 'nv-meta', text: G.isCore[i]
       ? `${G.paths[i]} · ${G.deg[i]} connections · core function, pumped from the heart`
+      : G.isOrphan[i] ? `${G.paths[i]} · no links yet, so it sits in the lungs. Link it to bring it into the brain.`
       : `${G.paths[i]} · ${G.deg[i]} connections · cluster "${G.names[hub] ?? '—'}" (${G.csize[G.cl.of[i]]})` });
     const open = panel.createEl('button', { cls: 'nv-open', text: 'Open note' }); open.onclick = () => this.openNote(i);
     const links = G.adj[i].slice().sort((x, y) => G.deg[y] - G.deg[x]);
@@ -645,6 +763,34 @@ class NeuronBrainView extends ItemView {
     this.heartHaze.uniforms.color.value.setRGB(1.0, 0.2, 0.28).multiplyScalar(0.7 + 1.2 * beat);
     if (this.arteryMat) { this.arteryMat.uniforms.t.value = t; this.arteryMat.uniforms.beat.value = beat; }
     if (bi !== this.lastBeat) { this.lastBeat = bi; if (intro >= 1) this.pump(); }
+    // breathing: the lungs swell and settle, orphan notes fade on the out-breath, and each in-breath sends oxygen to fresh notes
+    const bp = (t / BREATH_T) % 1, breath = 0.5 - 0.5 * Math.cos(bp * Math.PI * 2);
+    this.lungs.forEach((L, i) => {
+      L.group.scale.set(1 + 0.05 * breath, 1 + 0.07 * breath, 1 + 0.06 * breath);
+      L.group.position.set(LUNG_C[i][0] + (i ? 0.015 : -0.015) * breath, LUNG_C[i][1] - 0.035 * breath, LUNG_C[i][2]);
+    });
+    this.lungMat.uniforms.t.value = t; this.lungMat.uniforms.color.value.setRGB(0.95, 0.55, 0.75).multiplyScalar(1.0 + 0.6 * breath);
+    this.bronchMat.uniforms.t.value = t; this.bronchMat.uniforms.beat.value = breath;
+    const hb = Math.floor(t / BREATH_T * 2);
+    if (hb !== this.lastHalfBreath) { this.lastHalfBreath = hb; if (hb % 2 === 0 && intro >= 1) this.inhale(); }
+    if (G && G.orphans.length && this.selected < 0) {
+      const a = this.nodeGeo.attributes.alpha, v = (0.25 + 0.6 * breath) * intro;
+      for (const i of G.orphans) a.array[i] = v; a.needsUpdate = true;
+    }
+    if (G && this.o2) {
+      const O = this.o2, arr = O.points.geometry.attributes.position.array;
+      O.slots.forEach((p, s) => {
+        const o = s * O2_TRAIL * 3;
+        if (p.alive) { p.x += dt / p.dur; if (p.x >= 1) { p.alive = false; this.oxygenate(p.path.note); } }
+        if (!p.alive) { for (let k = 0; k < O2_TRAIL * 3; k++) arr[o + k] = FAR; return; }
+        for (let k = 0; k < O2_TRAIL; k++) {
+          const x = p.x - k * 0.008;
+          if (x < 0) { arr[o + k * 3] = arr[o + k * 3 + 1] = arr[o + k * 3 + 2] = FAR; continue; }
+          this.sampleArt(p.path, x, arr, o + k * 3);
+        }
+      });
+      O.points.geometry.attributes.position.needsUpdate = true;
+    }
     if (G && this.blobs) {
       const B = this.blobs, arr = B.points.geometry.attributes.position.array;
       B.slots.forEach((p, s) => {
