@@ -230,6 +230,8 @@ class NeuronBrainView extends ItemView {
     // the eyes follow the note you have open: Obsidian tells plugins when a note is opened or tabs change
     this.registerEvent(this.app.workspace.on('file-open', f => { this.lastActive = this.clock?.elapsedTime ?? 0; if (f) this.look(f.path); }));
     this.registerEvent(this.app.workspace.on('layout-change', () => this.refreshOpen()));
+    // a deleted note's neuron disappears straight away
+    this.registerEvent(this.app.vault.on('delete', f => this.forget(f.path)));
     setTimeout(() => { if (!this.G) this.build(); }, 300);
   }
 
@@ -288,7 +290,7 @@ class NeuronBrainView extends ItemView {
     el.addEventListener('pointerdown', e => { wake(); down = [e.clientX, e.clientY]; });
     el.addEventListener('pointerup', e => {
       if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
-      const nb = this.pickBorn(e); if (nb) { this.app.workspace.getLeaf('tab').openFile(nb.file); return; }
+      const nb = this.pickBorn(e); if (nb) { if (e.ctrlKey || e.metaKey) this.app.workspace.getLeaf('tab').openFile(nb.file); else this.selectBorn(nb); return; }
       const org = this.pickOrgan(e); if (org) { this.clickOrgan(org); return; }
       const i = this.pick(e); if (i < 0) return;
       if (e.ctrlKey || e.metaKey) this.openNote(i); else this.select(i);
@@ -827,6 +829,7 @@ class NeuronBrainView extends ItemView {
     const r = this.renderer.domElement.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
     let best = -1, bd = 14 * 14;
     for (let i = 0; i < G.n; i++) {
+      if (G.gone.has(i)) continue;
       this.v3.fromArray(G.pos, i * 3).project(this.camera); if (this.v3.z > 1) continue;
       const dx = (this.v3.x * .5 + .5) * r.width - mx, dy = (-this.v3.y * .5 + .5) * r.height - my, d = dx * dx + dy * dy;
       if (d < bd) { bd = d; best = i; }
@@ -946,7 +949,7 @@ class NeuronBrainView extends ItemView {
     this.dreams = Array.from({ length: DREAM_LABELS }, () => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl nv-dream' }), i: -1, t0: -99 })); this.nextDream = 1; this.dreamOn = 0;
     this.blood.slots.forEach(c => c.alive = false);
     for (const b of this.born || []) { this.brain.remove(b.pts, b.lines); b.pts.geometry.dispose(); b.lines.geometry.dispose(); b.lines.material.dispose(); }
-    this.born = [];
+    this.born = []; G.gone = new Set();
     this.organLbl = { eye: mk(''), kidney: mk(G.tags.length ? '' : 'no tags yet'), spleen: mk(G.problems.length ? `${G.problems.length} need care` : 'all healthy') };
     this.refreshOpen();
     // the note you're on, or else the last one you had open
@@ -1044,6 +1047,49 @@ class NeuronBrainView extends ItemView {
       b.sx = (this.v3.x * .5 + .5) * w; b.sy = (-this.v3.y * .5 + .5) * h; b.vis = this.v3.z < 1;
     }
   }
+  // the panel for a thought you just captured
+  selectBorn(b) {
+    this.closePanel();
+    const panel = this.panel; panel.empty();
+    panel.createSpan({ cls: 'nv-x', text: '✕' }).onclick = () => this.closePanel();
+    panel.createEl('h2', { text: b.file.basename });
+    panel.createDiv({ cls: 'nv-meta', text: `${b.file.path} · new thought · ${b.n ? `linked to ${b.n} note${b.n > 1 ? 's' : ''}` : 'no links yet'} · press Rewire to wire it in` });
+    const row = panel.createDiv({ cls: 'nv-btns' });
+    row.createEl('button', { cls: 'nv-open', text: 'Open note' }).onclick = () => this.app.workspace.getLeaf('tab').openFile(b.file);
+    this.deleteButton(row, b.file.path);
+    panel.show();
+  }
+  // delete takes two clicks, and the note goes to the trash (Obsidian's or your computer's, as set in Obsidian)
+  deleteButton(parent, path) {
+    const btn = parent.createEl('button', { cls: 'nv-open nv-del', text: 'Delete' });
+    let armed = 0;
+    btn.onclick = async () => {
+      if (!armed) {
+        btn.setText('Click again to delete'); btn.addClass('nv-armed');
+        armed = window.setTimeout(() => { armed = 0; btn.setText('Delete'); btn.removeClass('nv-armed'); }, 4000);
+        return;
+      }
+      window.clearTimeout(armed); armed = 0;
+      const f = this.app.vault.getAbstractFileByPath(path); if (!f) { this.forget(path); return; }
+      if (this.app.fileManager.trashFile) await this.app.fileManager.trashFile(f); else await this.app.vault.trash(f, true);
+      new Notice(`Moved to trash: ${f.name}`);
+    };
+  }
+  // a note was deleted: take its neuron out of the brain until the next rewire
+  forget(path) {
+    const b = this.born?.find(x => x.file.path === path);
+    if (b) {
+      this.brain.remove(b.pts, b.lines); b.pts.geometry.dispose(); b.lines.geometry.dispose(); b.lines.material.dispose(); b.el.remove();
+      this.born.splice(this.born.indexOf(b), 1); this.closePanel();
+    }
+    const G = this.G, i = G?.pathIdx.get(path); if (i === undefined || G.gone.has(i)) return;
+    G.gone.add(i); G.flash[i] = 0;
+    this.nodeGeo.attributes.size.array[i] = 0; this.nodeGeo.attributes.size.needsUpdate = true;
+    for (const list of [G.adj, G.adjLite]) { list.forEach(l => { const k = l.indexOf(i); if (k >= 0) l.splice(k, 1); }); list[i] = []; }
+    this.labels = this.labels.filter(l => l.i !== i || (l.el.remove(), false));
+    if (this.seen === i) { this.seen = undefined; this.organLbl?.eye.setText(''); }
+    if (this.selected === i) this.release();
+  }
   pickBorn(e) {
     const r = this.wrap.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
     return this.born?.find(b => b.vis && Math.hypot(b.sx - x, b.sy - y) < 14);
@@ -1098,7 +1144,7 @@ class NeuronBrainView extends ItemView {
       const slot = D.reduce((a, b) => (b.t0 < a.t0 ? b : a));
       for (let tries = 0; tries < 12; tries++) {
         const i = (rand() * G.n) | 0;
-        if (G.isOrphan[i] || D.some(d => d.i === i && t - d.t0 < 6)) continue;
+        if (G.isOrphan[i] || G.gone.has(i) || D.some(d => d.i === i && t - d.t0 < 6)) continue;
         Object.assign(slot, { i, t0: t }); slot.el.setText(G.names[i]);
         G.flash[i] = 1.6; const nb = G.adj[i];
         for (let k = 0; k < Math.min(5, nb.length); k++) this.spawnSpark(i, nb[(rand() * nb.length) | 0], 1);
@@ -1237,7 +1283,9 @@ class NeuronBrainView extends ItemView {
       ? `${G.paths[i]} · ${G.deg[i]} connections · core function, pumped from the heart`
       : G.isOrphan[i] ? `${G.paths[i]} · no links yet, so it sits in the lungs. Link it to bring it into the brain.`
       : `${G.paths[i]} · ${G.deg[i]} connections · cluster "${G.names[hub] ?? '—'}" (${G.csize[G.cl.of[i]]})` });
-    const open = panel.createEl('button', { cls: 'nv-open', text: 'Open note' }); open.onclick = () => this.openNote(i);
+    const row = panel.createDiv({ cls: 'nv-btns' });
+    row.createEl('button', { cls: 'nv-open', text: 'Open note' }).onclick = () => this.openNote(i);
+    this.deleteButton(row, G.paths[i]);
     const links = G.adj[i].slice().sort((x, y) => G.deg[y] - G.deg[x]);
     if (links.length) panel.createDiv({ cls: 'nv-sec', text: 'Synapses' });
     links.slice(0, 60).forEach(j => { const l = panel.createEl('a', { text: G.names[j] }); l.title = G.paths[j]; l.onclick = ev => (ev.ctrlKey || ev.metaKey) ? this.openNote(j) : this.select(j); });
