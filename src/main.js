@@ -6,13 +6,26 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { shellShader, nodeShader, pulseShader, dustShader, FinishShader } from './fx.js';
+import { shellShader, nodeShader, pulseShader, arteryShader, dustShader, FinishShader } from './fx.js';
 
 const SHELL_COLOR = new THREE.Color(0.55, 0.68, 1.0);
 const EDGE_BLUE = [0.44, 0.56, 0.85]; // the original synapse colour
 const TRAIL = 4;         // points per comet spark
 const CASCADE_SLOTS = 180; // sparks reserved for thought cascades
 const FAR = 1e4;          // parks unused sparks out of view
+
+/* ---------- the heart: holds the vault's core notes and pumps them up to the brain ---------- */
+const HEART_COLOR = new THREE.Color(1.0, 0.3, 0.4);
+const HEART_POS = new THREE.Vector3(0.1, -1.72, 0.15), HEART_S = 0.3;
+const HEART_M = new THREE.Matrix4().compose(HEART_POS, new THREE.Quaternion().setFromEuler(new THREE.Euler(0.15, 0, -0.3)), new THREE.Vector3(HEART_S, HEART_S, HEART_S));
+const VIEW_CENTER = new THREE.Vector3(0, -0.55, 0), VIEW_DIST = 3.5;
+const BEAT_T = 1.05;       // seconds per heartbeat
+const ART_S = 160;         // samples along each artery
+const BLOB_TRAIL = 7, BLOB_SLOTS = 48;
+// classic heart surface; local axes: x across, u up, d depth (<0 inside)
+function heartF(x, u, d) { const a = x * x + 2.25 * d * d + u * u - 1; return a * a * a - x * x * u * u * u - 0.1125 * d * d * u * u * u; }
+const heartBeat = ph => Math.exp(-Math.pow((ph - 0.05) / 0.045, 2)) + 0.55 * Math.exp(-Math.pow((ph - 0.27) / 0.05, 2));
+const heartWorld = (x, u, d) => new THREE.Vector3(x, u, d).applyMatrix4(HEART_M);
 
 // Synapses bow outward from the brain's centre, with a little sideways wobble
 function curveCtrl(pos, a, b, out) {
@@ -198,14 +211,15 @@ class NeuronBrainView extends ItemView {
     scene.background = new THREE.Color(0x000000);
     scene.fog = new THREE.FogExp2(0x000000, 0.12);
     const camera = this.camera = new THREE.PerspectiveCamera(50, 1, 0.01, 100);
-    camera.position.set(2.1, 0.75, 1.9);
+    camera.position.copy(VIEW_CENTER).add(new THREE.Vector3(2.1, 0.75, 1.9).normalize().multiplyScalar(VIEW_DIST));
     const controls = this.controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.copy(VIEW_CENTER);
     controls.enableDamping = true; controls.dampingFactor = 0.06; controls.minDistance = 0.3; controls.maxDistance = 8;
     controls.autoRotate = true; controls.autoRotateSpeed = 0.35;
     controls.addEventListener('start', () => { this.camTarget = null; });
     const composer = this.composer = new EffectComposer(renderer);
     composer.addPass(new RenderPass(scene, camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.85, 0.55, 0.16);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.72, 0.55, 0.18);
     composer.addPass(this.bloom);
     this.finish = new ShaderPass(FinishShader); this.finish.uniforms.uRes.value = new THREE.Vector2(1, 1);
     composer.addPass(this.finish);
@@ -214,7 +228,9 @@ class NeuronBrainView extends ItemView {
     // shared uniforms: intro grow-in and the click shockwave
     this.fxU = { uIntro: { value: 0 }, rO: { value: new THREE.Vector3() }, rT: { value: 99 } };
     this.buildShell();
+    this.buildHeart();
     this.buildDust();
+    this.vessels = new THREE.Group(); scene.add(this.vessels);
 
     const resize = () => {
       const w = this.wrap.clientWidth || 1, h = this.wrap.clientHeight || 1;
@@ -266,6 +282,125 @@ class NeuronBrainView extends ItemView {
     this.brain.add(new THREE.Points(g, this.shellMat));
   }
 
+  buildHeart() {
+    // glowing heart shell, same point style as the brain but blood-red, with faint veins
+    const N = 11000, pos = new Float32Array(N * 3), rnd = new Float32Array(N), nrm = new Float32Array(N * 3), crease = new Float32Array(N);
+    let k = 0, guard = 0; seed = 4242; const e = 0.005;
+    while (k < N && guard++ < 4e6) {
+      const x = (rand() * 2 - 1) * 1.35, u = rand() * 2.5 - 1.15, d = (rand() * 2 - 1) * 0.85;
+      const gx = heartF(x + e, u, d) - heartF(x - e, u, d), gu = heartF(x, u + e, d) - heartF(x, u - e, d), gd = heartF(x, u, d + e) - heartF(x, u, d - e);
+      const gl = Math.hypot(gx, gu, gd) / (2 * e) || 1;
+      if (Math.abs(heartF(x, u, d) / gl) >= 0.02) continue;
+      pos.set([x, u, d], k * 3); rnd[k] = rand();
+      const nl = Math.hypot(gx, gu, gd) || 1; nrm.set([gx / nl, gu / nl, gd / nl], k * 3);
+      crease[k] = 1 - Math.min(1, Math.abs(Math.sin(6 * x + 3 * Math.sin(4 * u)) * Math.sin(5 * u + 2 * Math.sin(5 * d))) / 0.15);
+      k++;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0, k * 3), 3));
+    g.setAttribute('rnd', new THREE.BufferAttribute(rnd.subarray(0, k), 1));
+    g.setAttribute('nrm', new THREE.BufferAttribute(nrm.subarray(0, k * 3), 3));
+    g.setAttribute('crease', new THREE.BufferAttribute(crease.subarray(0, k), 1));
+    this.heartMat = new THREE.ShaderMaterial({
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 1.3 }, color: { value: HEART_COLOR.clone() },
+        uIntro: this.fxU.uIntro, rO: { value: new THREE.Vector3(99, 99, 99) }, rT: { value: 99 } },
+      vertexShader: shellShader.vertex, fragmentShader: shellShader.fragment,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    this.heart = new THREE.Group(); this.heart.matrixAutoUpdate = false; this.heart.matrix.copy(HEART_M);
+    this.heart.add(new THREE.Points(g, this.heartMat)); this.scene.add(this.heart);
+    // a warm haze filling the chambers
+    const M = 3000, ip = new Float32Array(M * 3), ir = new Float32Array(M); let m = 0; guard = 0;
+    while (m < M && guard++ < 1e6) {
+      const x = (rand() * 2 - 1) * 1.3, u = rand() * 2.5 - 1.15, d = (rand() * 2 - 1) * 0.8;
+      if (heartF(x, u, d) < -0.02) { ip.set([x, u, d], m * 3); ir[m++] = rand(); }
+    }
+    const ig = new THREE.BufferGeometry();
+    ig.setAttribute('position', new THREE.BufferAttribute(ip.subarray(0, m * 3), 3)); ig.setAttribute('rnd', new THREE.BufferAttribute(ir.subarray(0, m), 1));
+    this.heartHaze = new THREE.ShaderMaterial({
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 1.4 }, color: { value: new THREE.Color(1.0, 0.25, 0.35) } },
+      vertexShader: dustShader.vertex, fragmentShader: dustShader.fragment,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    this.heart.add(new THREE.Points(ig, this.heartHaze));
+  }
+
+  // arteries from each core note to the clusters it feeds, plus the pulses that ride them
+  buildVessels(G) {
+    for (const o of [...this.vessels.children]) { this.vessels.remove(o); o.geometry.dispose(); }
+    G.arts = []; const v = new THREE.Vector3();
+    G.cores.forEach((c, ci) => {
+      const count = new Map();
+      for (const j of G.adj[c]) { if (G.isCore[j]) continue; const k = G.cl.of[j]; if (G.hubOf[k] < 0) continue; count.set(k, (count.get(k) || 0) + 1); }
+      const targets = [...count.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+      targets.forEach(([k], ti) => {
+        const h = G.hubOf[k], jx = (rand() - 0.5) * 0.12, jz = (rand() - 0.5) * 0.14;
+        const stemTop = new THREE.Vector3(jx * 0.7, -0.55, -0.38 + jz * 0.7), tgt = new THREE.Vector3().fromArray(G.pos, h * 3);
+        const mid = stemTop.clone().lerp(tgt, 0.5); mid.y += 0.15;
+        const pts = [new THREE.Vector3().fromArray(G.pos, c * 3), heartWorld(0, 1.0, 0), heartWorld(0.05, 1.35, -0.15),
+          new THREE.Vector3(jx * 0.5, -1.24, -0.33 + jz * 0.5), new THREE.Vector3(jx, -1.1, -0.38 + jz), stemTop, mid, tgt];
+        const sp = new THREE.CatmullRomCurve3(pts, false, 'centripetal').getSpacedPoints(ART_S - 1);
+        const s = new Float32Array(ART_S * 3); sp.forEach((p, i) => p.toArray(s, i * 3));
+        G.arts.push({ core: c, ci, hub: h, s });
+      });
+    });
+    G.artsOf = G.cores.map((c, ci) => G.arts.filter(a => a.ci === ci));
+    if (!G.arts.length) { this.blobs = null; return; }
+    // vessel walls: a loose tube of glowing points along each artery
+    const PER = 520, M = G.arts.length * PER, ap = new Float32Array(M * 3), au = new Float32Array(M), ar = new Float32Array(M);
+    G.arts.forEach((a, ai) => { for (let q = 0; q < PER; q++) {
+      const u = q / (PER - 1), o = ai * PER + q; this.sampleArt(a, u, ap, o * 3);
+      const r = 0.02 * (1 - u) + 0.007;
+      ap[o * 3] += gauss() * r; ap[o * 3 + 1] += gauss() * r; ap[o * 3 + 2] += gauss() * r; au[o] = u; ar[o] = rand();
+    } });
+    const ag = new THREE.BufferGeometry();
+    ag.setAttribute('position', new THREE.BufferAttribute(ap, 3)); ag.setAttribute('u', new THREE.BufferAttribute(au, 1)); ag.setAttribute('rnd', new THREE.BufferAttribute(ar, 1));
+    this.arteryMat = this.arteryMat || new THREE.ShaderMaterial({
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() }, uIntro: this.fxU.uIntro, beat: { value: 0 },
+        colA: { value: new THREE.Color(1.0, 0.28, 0.38) }, colB: { value: new THREE.Color(0.55, 0.45, 1.0) } },
+      vertexShader: arteryShader.vertex, fragmentShader: arteryShader.fragment,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    const walls = new THREE.Points(ag, this.arteryMat); walls.frustumCulled = false; this.vessels.add(walls);
+    // pulses of "blood" pumped up the arteries on every beat
+    const bg = new THREE.BufferGeometry(), fade = new Float32Array(BLOB_SLOTS * BLOB_TRAIL), kind = new Float32Array(BLOB_SLOTS * BLOB_TRAIL).fill(1);
+    for (let s = 0; s < BLOB_SLOTS; s++) for (let k = 0; k < BLOB_TRAIL; k++) fade[s * BLOB_TRAIL + k] = 1 - k / BLOB_TRAIL;
+    bg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(BLOB_SLOTS * BLOB_TRAIL * 3).fill(FAR), 3));
+    bg.setAttribute('fade', new THREE.BufferAttribute(fade, 1)); bg.setAttribute('kind', new THREE.BufferAttribute(kind, 1));
+    this.blobMat = this.blobMat || new THREE.ShaderMaterial({
+      uniforms: { px: { value: this.renderer.getPixelRatio() }, uSize: { value: 1.6 }, color: { value: new THREE.Color(1.0, 0.3, 0.38) }, hot: { value: new THREE.Color(1.0, 0.72, 0.66) } },
+      vertexShader: pulseShader.vertex, fragmentShader: pulseShader.fragment,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    const pts = new THREE.Points(bg, this.blobMat); pts.frustumCulled = false; this.vessels.add(pts);
+    this.blobs = { points: pts, slots: Array.from({ length: BLOB_SLOTS }, () => ({ alive: false, x: 0, dur: 1.8, art: null })), n: 0 };
+  }
+
+  sampleArt(a, u, out, o) {
+    const f = Math.min(1, Math.max(0, u)) * (ART_S - 1), i = Math.min(ART_S - 2, f | 0), w = f - i, s = a.s;
+    for (let k = 0; k < 3; k++) out[o + k] = s[i * 3 + k] * (1 - w) + s[(i + 1) * 3 + k] * w;
+  }
+
+  // one heartbeat: every core note pumps a pulse up one of its arteries, taking turns
+  pump() {
+    const G = this.G, B = this.blobs; if (!G || !B) return; B.n++;
+    G.artsOf.forEach((list, ci) => {
+      if (!list.length) return;
+      const art = list[(B.n + ci) % list.length], p = B.slots.find(q => !q.alive); if (!p) return;
+      p.alive = true; p.x = 0; p.dur = 1.6 + rand() * 0.4; p.art = art;
+      G.flash[art.core] = Math.max(G.flash[art.core], 0.35);
+    });
+  }
+
+  // a pulse reached the brain: the cluster's core neuron sends the thought outward
+  arrive(h) {
+    const G = this.G, nb = G.adjLite[h];
+    for (let k = 0; k < Math.min(5, nb.length); k++) {
+      const j = nb[(rand() * nb.length) | 0]; this.spawnSpark(h, j, 2);
+      if (!G.big[j]) G.flash[j] = Math.max(G.flash[j], 0.8);
+    }
+  }
+
   buildDust() {
     // drifting motes near the brain and faint stars far behind it
     const N = 3200, pos = new Float32Array(N * 3), rnd = new Float32Array(N); seed = 7;
@@ -309,10 +444,19 @@ class NeuronBrainView extends ItemView {
       const deg = adj.map(a => a.length);
       const cl = cluster(n, adj, data.paths);
       const { pos, csize } = layout(n, adj, cl);
+      // core functions: the vault's main hub notes (the super-connected ones, topped up with
+      // the most-linked notes) leave the brain and live in the heart
+      const byDeg = deg.map((_, i) => i).sort((a, b) => deg[b] - deg[a]), cores = [];
+      for (const i of byDeg) { if (cores.length >= 9 || deg[i] < 8) break; if (deg[i] > cl.cap || cores.length < 7) cores.push(i); }
+      const isCore = new Uint8Array(n); cores.forEach(i => isCore[i] = 1);
+      cores.forEach((i, k) => {
+        const K = cores.length, ang = k / K * Math.PI * 2 + 0.4, r = K === 1 ? 0 : 0.38;
+        heartWorld(r * Math.cos(ang), 0.1 + r * Math.sin(ang) * 0.9, k % 2 ? 0.12 : -0.12).toArray(pos, i * 3);
+      });
       const hubOf = new Array(cl.count).fill(-1);
-      for (let i = 0; i < n; i++) { const c = cl.of[i]; if (hubOf[c] < 0 || deg[i] > deg[hubOf[c]]) hubOf[c] = i; }
-      const isHub = new Uint8Array(n); hubOf.forEach(h => h >= 0 && (isHub[h] = 1));
-      const G = this.G = { n, names: data.names, paths: data.paths, edges: data.edges, adj, pos, deg, cl, hubOf, isHub, csize };
+      for (let i = 0; i < n; i++) { if (isCore[i]) continue; const c = cl.of[i]; if (hubOf[c] < 0 || deg[i] > deg[hubOf[c]]) hubOf[c] = i; }
+      const isHub = new Uint8Array(n); hubOf.forEach(h => h >= 0 && (isHub[h] = 1)); cores.forEach(i => isHub[i] = 1);
+      const G = this.G = { n, names: data.names, paths: data.paths, edges: data.edges, adj, pos, deg, cl, hubOf, isHub, csize, cores, isCore };
 
       // neurons
       const geo = this.nodeGeo = new THREE.BufferGeometry();
@@ -325,6 +469,7 @@ class NeuronBrainView extends ItemView {
         const col = new THREE.Color().setHSL(0.5 + ((cl.of[i] * 0.618) % 1) * 0.36, 0.75, 0.72), w = isHub[i] ? 0.12 : 0.4;
         tint.set([1 - w + w * col.r, 1 - w + w * col.g, 1 - w + w * col.b], i * 3); ph[i] = rand() * 6.28;
         hub[i] = isHub[i];
+        if (isCore[i]) { size[i] = 20; tint.set([1.0, 0.72, 0.74], i * 3); }
       }
       G.tint = tint;
       // "big" neurons (cluster cores and the most-linked notes) never flash from random cascades
@@ -348,10 +493,12 @@ class NeuronBrainView extends ItemView {
       // (hub spokes only show on click, or they'd white out the brain)
       // Big vaults draw a steady sample of links so each line stays distinct instead of
       // blurring into haze; every link of a neuron still appears when you click it.
-      const lite = data.edges.filter(([a, b]) => deg[a] <= cl.cap && deg[b] <= cl.cap);
+      // (core notes reach the brain through the heart's arteries instead)
+      const light = i => deg[i] <= cl.cap && !isCore[i];
+      const lite = data.edges.filter(([a, b]) => light(a) && light(b));
       const keep = Math.min(1, 4000 / (lite.length || 1));
       const shown = G.shown = keep >= 1 ? lite : lite.filter(([a, b]) => (Math.abs(Math.sin(a * 91.17 + b * 47.53) * 24634.6345) % 1) < keep);
-      G.adjLite = adj.map((list, i) => deg[i] > cl.cap ? [] : list.filter(j => deg[j] <= cl.cap));
+      G.adjLite = adj.map((list, i) => light(i) ? list.filter(light) : []);
       const SEG = 8, ctrl = G.ctrl = new Float32Array(shown.length * 3), c3 = [0, 0, 0];
       const ep = new Float32Array(shown.length * SEG * 6), ec = new Float32Array(shown.length * SEG * 6);
       shown.forEach(([a, b], k) => {
@@ -382,7 +529,7 @@ class NeuronBrainView extends ItemView {
       pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cap * TRAIL * 3).fill(FAR), 3));
       pg.setAttribute('fade', new THREE.BufferAttribute(fade, 1)); pg.setAttribute('kind', new THREE.BufferAttribute(kind, 1));
       const pm = new THREE.ShaderMaterial({
-        uniforms: { px: { value: this.renderer.getPixelRatio() }, color: { value: new THREE.Color(0.5, 0.88, 1.0) }, hot: { value: new THREE.Color(0.85, 0.97, 1.0) } },
+        uniforms: { px: { value: this.renderer.getPixelRatio() }, uSize: { value: 1 }, color: { value: new THREE.Color(0.5, 0.88, 1.0) }, hot: { value: new THREE.Color(0.85, 0.97, 1.0) } },
         vertexShader: pulseShader.vertex, fragmentShader: pulseShader.fragment,
         transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
       });
@@ -396,9 +543,12 @@ class NeuronBrainView extends ItemView {
 
       // labels for the biggest clusters
       const top = hubOf.map((h, c) => ({ h, c })).filter(o => o.h >= 0 && csize[o.c] >= 4).sort((a, b) => csize[b.c] - csize[a.c]).slice(0, 14);
-      this.labels = top.map(({ h }) => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl', text: G.names[h] }), i: h }));
+      this.labels = [
+        ...cores.map(i => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl nv-core', text: G.names[i] }), i })),
+        ...top.map(({ h }) => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl', text: G.names[h] }), i: h }))];
+      this.buildVessels(G);
 
-      this.stats.setText(`${this.app.vault.getName()} · ${n} notes · ${data.edges.length} synapses · ${cl.count} clusters`);
+      this.stats.setText(`${this.app.vault.getName()} · ${n} notes · ${data.edges.length} synapses · ${cl.count} clusters · ${cores.length} core functions`);
       this.datalist.empty(); G.names.slice().sort().forEach(s => this.datalist.createEl('option', { value: s }));
       this.closePanel();
       this.introT0 = this.clock.elapsedTime; // replay the grow-in
@@ -423,7 +573,7 @@ class NeuronBrainView extends ItemView {
     const canvas = this.renderer.domElement;
     if (i < 0) { this.tip.hide(); canvas.removeClass('nv-hovering'); return; }
     this.tip.empty(); this.tip.setText(this.G.names[i]);
-    this.tip.createEl('small', { text: `${this.G.deg[i]} synapses${this.G.isHub[i] ? ' · cluster core' : ''}` });
+    this.tip.createEl('small', { text: `${this.G.deg[i]} synapses${this.G.isCore[i] ? ' · core function' : this.G.isHub[i] ? ' · cluster core' : ''}` });
     this.tip.setCssProps({ '--nv-x': `${e.clientX - r.left + 14}px`, '--nv-y': `${e.clientY - r.top + 10}px` }); this.tip.show();
     canvas.addClass('nv-hovering');
   }
@@ -452,7 +602,9 @@ class NeuronBrainView extends ItemView {
     panel.createSpan({ cls: 'nv-x', text: '✕' }).onclick = () => this.release();
     panel.createEl('h2', { text: G.names[i] });
     const hub = G.hubOf[G.cl.of[i]];
-    panel.createDiv({ cls: 'nv-meta', text: `${G.paths[i]} · ${G.deg[i]} connections · cluster "${G.names[hub]}" (${G.csize[G.cl.of[i]]})` });
+    panel.createDiv({ cls: 'nv-meta', text: G.isCore[i]
+      ? `${G.paths[i]} · ${G.deg[i]} connections · core function, pumped from the heart`
+      : `${G.paths[i]} · ${G.deg[i]} connections · cluster "${G.names[hub] ?? '—'}" (${G.csize[G.cl.of[i]]})` });
     const open = panel.createEl('button', { cls: 'nv-open', text: 'Open note' }); open.onclick = () => this.openNote(i);
     const links = G.adj[i].slice().sort((x, y) => G.deg[y] - G.deg[x]);
     if (links.length) panel.createDiv({ cls: 'nv-sec', text: 'Synapses' });
@@ -470,7 +622,8 @@ class NeuronBrainView extends ItemView {
 
   release() {
     this.closePanel();
-    this.camTarget = { target: new THREE.Vector3(), pos: this.camera.position.clone().normalize().multiplyScalar(2.9) };
+    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+    this.camTarget = { target: VIEW_CENTER.clone(), pos: VIEW_CENTER.clone().add(dir.multiplyScalar(VIEW_DIST)) };
     this.controls.autoRotate = true;
   }
 
@@ -493,6 +646,29 @@ class NeuronBrainView extends ItemView {
     this.fxU.rT.value = this.rippleT0 === undefined ? 99 : t - this.rippleT0;
     this.brain.scale.setScalar(1 + 0.006 * Math.sin(t * 0.6)); // the brain breathes
     this.dust.rotation.y = -t * 0.01;
+    // the heart beats: lub-dub swell and glow, and each beat pumps the core notes upward
+    const bi = Math.floor(t / BEAT_T), beat = heartBeat((t / BEAT_T) % 1);
+    this.heartMat.uniforms.t.value = t; this.heartHaze.uniforms.t.value = t;
+    this.heartHaze.uniforms.color.value.setRGB(1.0, 0.25, 0.35).multiplyScalar(0.8 + 1.6 * beat);
+    this.heartMat.uniforms.color.value.copy(HEART_COLOR).multiplyScalar(1 + 1.3 * beat);
+    this.heart.matrix.copy(HEART_M).multiply(new THREE.Matrix4().makeScale(1 + 0.07 * beat, 1 + 0.07 * beat, 1 + 0.07 * beat));
+    this.heart.matrixWorldNeedsUpdate = true;
+    if (this.arteryMat) { this.arteryMat.uniforms.t.value = t; this.arteryMat.uniforms.beat.value = beat; }
+    if (bi !== this.lastBeat) { this.lastBeat = bi; if (intro >= 1) this.pump(); }
+    if (G && this.blobs) {
+      const B = this.blobs, arr = B.points.geometry.attributes.position.array;
+      B.slots.forEach((p, s) => {
+        const o = s * BLOB_TRAIL * 3;
+        if (p.alive) { p.x += dt / p.dur; if (p.x >= 1) { p.alive = false; this.arrive(p.art.hub); } }
+        if (!p.alive) { for (let k = 0; k < BLOB_TRAIL * 3; k++) arr[o + k] = FAR; return; }
+        for (let k = 0; k < BLOB_TRAIL; k++) {
+          const x = p.x - k * 0.012;
+          if (x < 0) { arr[o + k * 3] = arr[o + k * 3 + 1] = arr[o + k * 3 + 2] = FAR; continue; }
+          this.sampleArt(p.art, 1 - Math.pow(1 - x, 1.5), arr, o + k * 3); // a strong push out of the heart that eases off
+        }
+      });
+      B.points.geometry.attributes.position.needsUpdate = true;
+    }
     if (this.edgeLines && this.selected < 0) this.edgeLines.material.opacity = this.edgeLines.userData.base * intro * intro;
     if (this.camTarget) {
       this.controls.target.lerp(this.camTarget.target, 0.06); this.camera.position.lerp(this.camTarget.pos, 0.06);
@@ -541,7 +717,7 @@ class NeuronBrainView extends ItemView {
     }
     this.controls.update();
     if (G && this.labels) {
-      const w = this.wrap.clientWidth, h = this.wrap.clientHeight, placed = [];
+      const w = this.wrap.clientWidth, h = this.wrap.clientHeight, placed = [], camD = this.camera.position.distanceTo(this.controls.target);
       for (const { el, i } of this.labels) {
         this.v3.fromArray(G.pos, i * 3).project(this.camera);
         const sx = (this.v3.x * .5 + .5) * w, sy = (-this.v3.y * .5 + .5) * h, hw = el.offsetWidth / 2 + 8;
@@ -549,7 +725,7 @@ class NeuronBrainView extends ItemView {
         const vis = !clash && this.v3.z < 1 && (this.selected < 0 || G.cl.of[i] === G.cl.of[this.selected]);
         if (vis) placed.push([sx, sy, hw]);
         const depth = this.camera.position.distanceTo(new THREE.Vector3().fromArray(G.pos, i * 3));
-        el.setCssProps({ '--nv-o': String(vis ? Math.max(0, Math.min(0.9, 1.6 - depth * 0.45)) : 0), '--nv-x': `${sx}px`, '--nv-y': `${sy}px` });
+        el.setCssProps({ '--nv-o': String(vis ? Math.max(0, Math.min(0.9, 0.7 - (depth - camD) * 0.6)) : 0), '--nv-x': `${sx}px`, '--nv-y': `${sy}px` });
       }
     }
     this.composer.render();

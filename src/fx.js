@@ -73,21 +73,21 @@ export const nodeShader = {
         a += (sx + sy) * 0.6;
       }
       if (a < 0.01) discard;
-      gl_FragColor = vec4(vC * a * vA * 0.62, 1.0);
+      gl_FragColor = vec4(vC * a * vA * 0.5, 1.0);
     }`
 };
 
 export const pulseShader = {
   vertex: `
     attribute float fade; attribute float kind;
-    uniform float px;
+    uniform float px; uniform float uSize;
     varying float vF; varying float vK;
     void main() {
       vec4 mv = modelViewMatrix * vec4(position, 1.0);
       gl_Position = projectionMatrix * mv;
       // a bright dot at the head, with a short tail that shrinks fast
       float head = step(0.99, fade);
-      gl_PointSize = px * (kind > 0.5 ? 10.0 : 7.5) * mix(0.25 + 0.4 * fade * fade, 1.0, head) * (1.6 / -mv.z);
+      gl_PointSize = px * uSize * (kind > 0.5 ? 10.0 : 7.5) * mix(0.25 + 0.4 * fade * fade, 1.0, head) * (1.6 / -mv.z);
       vF = fade; vK = kind;
     }`,
   fragment: `
@@ -100,6 +100,26 @@ export const pulseShader = {
       float k = mix(0.3 * vF * vF, 1.5, head) * (vK > 0.5 ? 1.3 : 1.0);
       gl_FragColor = vec4(col * a * k, 1.0);
     }`
+};
+
+// Arteries from the heart: blood-red near the heart, turning violet as they reach the brain
+export const arteryShader = {
+  vertex: `
+    attribute float u; attribute float rnd;
+    uniform float t; uniform float px; uniform float uIntro; uniform float beat;
+    uniform vec3 colA; uniform vec3 colB;
+    varying vec3 vC; varying float vA;
+    void main() {
+      vec4 mv = modelViewMatrix * vec4(position, 1.0);
+      gl_Position = projectionMatrix * mv;
+      float flow = 0.5 + 0.5 * sin(u * 40.0 - t * 5.0 + rnd * 2.0);
+      vA = (0.3 + 0.3 * flow + 0.7 * beat * (1.0 - u)) * smoothstep(0.3, 1.0, uIntro);
+      vC = mix(colA, colB, smoothstep(0.3, 1.0, u));
+      gl_PointSize = px * (1.2 + 1.6 * rnd) * (2.2 / -mv.z);
+    }`,
+  fragment: `
+    varying vec3 vC; varying float vA;
+    void main() { ${DOT} gl_FragColor = vec4(vC * a * vA, 1.0); }`
 };
 
 export const dustShader = {
