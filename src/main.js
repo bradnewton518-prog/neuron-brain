@@ -36,6 +36,9 @@ const vagusPath = s => [[s * 0.11, -0.98, -0.33], [s * 0.12, -1.12, -0.25], [s *
 const cardiacEnd = s => [heartAt([s * 0.3, 0.6, 0.3]), heartAt([s * 0.25, -0.2, 0.8])];
 const SWARM_MAX = 160;     // immune cells that can circle problem notes at once
 const NERVE_SPEED = 2.2;   // world units per second for sensations and movement signals
+const BLOOD_SLOTS = 220, BLOOD_TRAIL = 2; // red blood cells flowing along the links of the note you're on
+const DREAM_IDLE = 20;     // seconds without touching the brain before it starts daydreaming
+const DREAM_LABELS = 4;    // thoughts shown at once while daydreaming
 // where blood from each lung enters the heart (pulmonary veins), and the left atrium it fills
 const PULM_VEIN = [[-0.12, 0.56, -0.85], [0.95, 0.6, -0.7]], LEFT_ATRIUM = [0.36, 0.55, -0.38];
 // a real cardiac cycle: the atria kick first, then the ventricles squeeze (systole) and relax
@@ -179,6 +182,7 @@ class NeuronBrainView extends ItemView {
     const hud = this.wrap.createDiv({ cls: 'nv-hud' });
     hud.createEl('h1', { text: 'Neuron brain' });
     this.stats = hud.createDiv({ cls: 'nv-stats' });
+    this.dreamTag = hud.createDiv({ cls: 'nv-dream-tag', text: 'daydreaming…' });
     const ctr = this.wrap.createDiv({ cls: 'nv-controls' });
     this.search = ctr.createEl('input', { type: 'search', placeholder: 'Search thoughts…' });
     this.search.setAttr('list', 'nv-names');
@@ -212,7 +216,7 @@ class NeuronBrainView extends ItemView {
     }));
     this.linkCount = linkCount;
     // the eyes follow the note you have open: Obsidian tells plugins when a note is opened or tabs change
-    this.registerEvent(this.app.workspace.on('file-open', f => { if (f) this.look(f.path); }));
+    this.registerEvent(this.app.workspace.on('file-open', f => { this.lastActive = this.clock?.elapsedTime ?? 0; if (f) this.look(f.path); }));
     this.registerEvent(this.app.workspace.on('layout-change', () => this.refreshOpen()));
     setTimeout(() => { if (!this.G) this.build(); }, 300);
   }
@@ -252,6 +256,7 @@ class NeuronBrainView extends ItemView {
     this.buildLungs();
     this.buildNerves();
     this.buildOrgans();
+    this.buildBlood();
     this.buildDust();
     this.vessels = new THREE.Group(); scene.add(this.vessels);
 
@@ -263,16 +268,19 @@ class NeuronBrainView extends ItemView {
     this.ro = new ResizeObserver(resize); this.ro.observe(this.wrap); resize();
 
     const el = renderer.domElement; let down = null;
-    el.addEventListener('pointermove', e => this.onHover(e));
+    this.lastActive = 0;
+    const wake = () => { this.lastActive = this.clock?.elapsedTime ?? 0; };
+    el.addEventListener('pointermove', e => { wake(); this.onHover(e); });
+    el.addEventListener('wheel', wake, { passive: true });
     el.addEventListener('pointerleave', () => this.tip.hide());
-    el.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
+    el.addEventListener('pointerdown', e => { wake(); down = [e.clientX, e.clientY]; });
     el.addEventListener('pointerup', e => {
       if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
       const org = this.pickOrgan(e); if (org) { this.clickOrgan(org); return; }
       const i = this.pick(e); if (i < 0) return;
       if (e.ctrlKey || e.metaKey) this.openNote(i); else this.select(i);
     });
-    this.registerDomEvent(this.wrap, 'keydown', e => { if (e.key === 'Escape') this.release(); });
+    this.registerDomEvent(this.wrap, 'keydown', e => { wake(); if (e.key === 'Escape') this.release(); });
     this.wrap.tabIndex = 0;
 
     this.clock = new THREE.Clock(); this.v3 = new THREE.Vector3();
@@ -918,12 +926,80 @@ class NeuronBrainView extends ItemView {
     this.swarm = []; this.tagLock = null; this.tagIdx = -1; this.nextFilter = 2; this.nextImmune = 1; this.spleenIdx = 0; this.kidneyGlow = 0; this.nextBeam = 3;
     for (const P of [this.beams, this.immune]) P.slots.forEach(p => p.alive = false);
     const mk = text => this.labelBox.createDiv({ cls: 'nv-lbl nv-organ', text });
+    this.dreams = Array.from({ length: DREAM_LABELS }, () => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl nv-dream' }), i: -1, t0: -99 })); this.nextDream = 1; this.dreamOn = 0;
+    this.blood.slots.forEach(c => c.alive = false);
     this.organLbl = { eye: mk(''), kidney: mk(G.tags.length ? '' : 'no tags yet'), spleen: mk(G.problems.length ? `${G.problems.length} need care` : 'all healthy') };
     this.refreshOpen();
     // the note you're on, or else the last one you had open
     const recent = [this.app.workspace.getActiveFile()?.path, ...(this.app.workspace.getLastOpenFiles?.() || [])];
     const f = recent.find(p => p && G.pathIdx.has(p));
     if (f) this.look(f, true);
+  }
+
+  // ---------- blood and daydreams ----------
+  // red cells leave the note you're on along every link, and darker ones come back to it
+  buildBlood() {
+    const n = BLOOD_SLOTS * BLOOD_TRAIL, g = new THREE.BufferGeometry(), fade = new Float32Array(n);
+    for (let q = 0; q < BLOOD_SLOTS; q++) for (let k = 0; k < BLOOD_TRAIL; k++) fade[q * BLOOD_TRAIL + k] = 1 - k / BLOOD_TRAIL;
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3).fill(FAR), 3));
+    g.setAttribute('fade', new THREE.BufferAttribute(fade, 1)); g.setAttribute('kind', new THREE.BufferAttribute(new Float32Array(n), 1));
+    const m = new THREE.ShaderMaterial({
+      // kind 1: fresh red cells heading out, kind 0: darker cells returning
+      uniforms: { px: { value: this.renderer.getPixelRatio() }, uSize: { value: 1.6 }, color: { value: new THREE.Color(1.1, 0.05, 0.35) }, hot: { value: new THREE.Color(2.6, 0.1, 0.14) } },
+      vertexShader: pulseShader.vertex, fragmentShader: pulseShader.fragment, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    const pts = new THREE.Points(g, m); pts.frustumCulled = false; this.brain.add(pts);
+    this.blood = { points: pts, slots: Array.from({ length: BLOOD_SLOTS }, () => ({ alive: false, a: 0, b: 0, c: [0, 0, 0], t: 0, s: 1 })), next: 0 };
+  }
+  bloodCell(i, j, out) {
+    const B = this.blood, q = B.slots.findIndex(c => !c.alive); if (q < 0) return;
+    const c = B.slots[q]; Object.assign(c, { alive: true, t: 0, s: 0.3 + rand() * 0.35 });
+    [c.a, c.b] = out ? [i, j] : [j, i]; curveCtrl(this.G.pos, c.a, c.b, c.c);
+    const kd = B.points.geometry.attributes.kind; for (let k = 0; k < BLOOD_TRAIL; k++) kd.array[q * BLOOD_TRAIL + k] = out ? 1 : 0; kd.needsUpdate = true;
+  }
+  // a rush of blood when you open or click a note
+  bloodRush(i) {
+    const nb = this.G?.adj[i]; if (!nb?.length) return;
+    for (let k = 0; k < Math.min(40, nb.length * 2); k++) this.bloodCell(i, nb[(rand() * nb.length) | 0], true);
+  }
+  runBlood(dt) {
+    const B = this.blood, G = this.G, arr = B.points.geometry.attributes.position.array;
+    const f = G ? (this.selected >= 0 ? this.selected : this.seen) : undefined, nb = f !== undefined ? G.adj[f] : null;
+    if (nb?.length && (B.next -= dt) <= 0) { B.next = 0.025 + 0.1 / Math.sqrt(nb.length); this.bloodCell(f, nb[(rand() * nb.length) | 0], rand() < 0.65); }
+    B.slots.forEach((c, q) => {
+      const o = q * BLOOD_TRAIL * 3;
+      if (c.alive && G) { c.t += dt * c.s; if (c.t >= 1) c.alive = false; }
+      if (!c.alive || !G) { for (let k = 0; k < BLOOD_TRAIL * 3; k++) arr[o + k] = FAR; return; }
+      for (let k = 0; k < BLOOD_TRAIL; k++) bezier(G.pos, c.a, c.b, c.c, Math.max(0, c.t - k * 0.012), arr, o + k * 3);
+    });
+    B.points.geometry.attributes.position.needsUpdate = true;
+  }
+  // left alone, the brain daydreams: random notes surface as passing thoughts
+  daydream(dt, t, intro) {
+    const G = this.G, D = this.dreams; if (!G || !D) return;
+    const dreaming = intro >= 1 && this.selected < 0 && t - this.lastActive > DREAM_IDLE;
+    this.dreamOn += ((dreaming ? 1 : 0) - this.dreamOn) * Math.min(1, dt * (dreaming ? 0.8 : 4));
+    this.dreamTag.setCssProps({ '--nv-o': String(this.dreamOn * 0.8) });
+    if (dreaming && (this.nextDream -= dt) <= 0) {
+      this.nextDream = 1.6 + rand() * 2.2;
+      const slot = D.reduce((a, b) => (b.t0 < a.t0 ? b : a));
+      for (let tries = 0; tries < 12; tries++) {
+        const i = (rand() * G.n) | 0;
+        if (G.isOrphan[i] || D.some(d => d.i === i && t - d.t0 < 6)) continue;
+        Object.assign(slot, { i, t0: t }); slot.el.setText(G.names[i]);
+        G.flash[i] = 1.6; const nb = G.adj[i];
+        for (let k = 0; k < Math.min(5, nb.length); k++) this.spawnSpark(i, nb[(rand() * nb.length) | 0], 1);
+        break;
+      }
+    }
+    const w = this.wrap.clientWidth, h = this.wrap.clientHeight;
+    for (const d of D) {
+      const age = t - d.t0;
+      if (d.i < 0 || age > 6) { d.el.setCssProps({ '--nv-o': '0' }); continue; }
+      const env = Math.min(1, age / 0.9) * Math.min(1, (6 - age) / 1.5) * this.dreamOn;
+      this.v3.fromArray(G.pos, d.i * 3).applyMatrix4(this.brain.matrixWorld).project(this.camera);
+      d.el.setCssProps({ '--nv-o': String(this.v3.z < 1 ? env * 0.95 : 0), '--nv-x': `${(this.v3.x * .5 + .5) * w}px`, '--nv-y': `${(-this.v3.y * .5 + .5) * h - age * 7}px` });
+    }
   }
 
   refreshOpen() {
@@ -935,7 +1011,7 @@ class NeuronBrainView extends ItemView {
   look(path, quiet) {
     const G = this.G; if (!G) return; const i = G.pathIdx.get(path); if (i === undefined) return;
     this.seen = i; this.organLbl?.eye.setText(`looking at · ${G.names[i]}`); this.refreshOpen();
-    if (!quiet) this.beam();
+    if (!quiet) { this.beam(); this.bloodRush(i); }
   }
   beam() {
     const G = this.G, i = this.seen; if (!G || i === undefined || !this.beams) return;
@@ -1036,7 +1112,7 @@ class NeuronBrainView extends ItemView {
     this.edgeLines.material.opacity = this.edgeLines.userData.base * 0.3; this.pulse.focus = i;
     // shockwave of light from the chosen neuron, and a burst of thought along its synapses
     this.fxU.rO.value.fromArray(G.pos, i * 3); this.rippleT0 = this.clock.elapsedTime;
-    G.flash[i] = 1.5; G.adj[i].slice(0, 24).forEach(j => this.spawnSpark(i, j, 2));
+    G.flash[i] = 1.5; G.adj[i].slice(0, 24).forEach(j => this.spawnSpark(i, j, 2)); this.bloodRush(i);
     const p = new THREE.Vector3().fromArray(G.pos, i * 3), dir = this.camera.position.clone().sub(this.controls.target).normalize();
     this.camTarget = { target: p, pos: p.clone().add(dir.multiplyScalar(0.9)) }; this.controls.autoRotate = false;
 
@@ -1212,6 +1288,8 @@ class NeuronBrainView extends ItemView {
       for (let i = 0; i < G.n; i++) if (G.flash[i] > 0.001) { G.flash[i] *= decay; any = true; }
       if (any) this.nodeGeo.attributes.flash.needsUpdate = true;
     }
+    this.runBlood(dt);
+    this.daydream(dt, t, intro);
     this.controls.update();
     // eyes follow the viewer with little darting movements, and blink now and then
     if (this.eyes) {
