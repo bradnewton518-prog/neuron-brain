@@ -6,6 +6,7 @@ See your vault as a living brain. Every note is a glowing neuron floating inside
 
 ## Features
 
+- **Beating heart** – your most-connected notes (home pages, big indexes) are the core functions. They live in a glowing heart below the brain, and every heartbeat pumps a pulse up an artery to the clusters they feed, setting off a burst of thought there.
 - **Glass brain** – a holographic brain shell (hemispheres, folds, cerebellum and brain stem) that glows brightest along its edges, with your notes floating inside.
 - **Thought cascades** – every so often a neuron fires and the signal ripples outward through its neighbours, lighting them up as it goes.
 - **Shockwave on click** – choosing a neuron sends a wave of light across the brain and a burst of sparks along its synapses.
@@ -29,7 +30,7 @@ Click the brain icon in the left ribbon, or run **Neuron Brain: Open brain view*
 | Ctrl/Cmd-click a neuron | Open the note |
 | Esc | Release the selection and zoom back out |
 
-Home or index notes that link to almost every note would turn the brain into one white blur, so their links only appear when you click them.
+Home or index notes that link to almost every note would turn the brain into one white blur, so they live in the heart instead and their links only appear when you click them.
 
 ## Installation
 
