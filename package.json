@@ -1,6 +1,6 @@
 {
   "name": "neuron-brain",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "See your notes as glowing neurons inside a brain, clustered by how they link.",
   "main": "main.js",
   "private": true,
