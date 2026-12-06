@@ -14,6 +14,8 @@ See your vault as a living brain. Every note is a glowing neuron floating inside
 - **Spleen** – the immune system. Notes with broken links or no content get swarmed by immune cells sent from the spleen, so you can see what needs care.
 - **Blood cells** – click or open a note and red blood cells rush out along all of its links, with darker cells flowing back, for as long as it stays in focus.
 - **Daydreaming** – leave the brain alone for 20 seconds and it starts daydreaming: random notes from your vault light up and drift past as passing thoughts. Move the mouse or open a note and it wakes up.
+- **Quick capture** – press **+ Thought** (or **N** in the brain) and type an idea. It becomes a new note, born as a gold neuron next to the note you had selected and any [[links]] you typed. Enter saves it, Ctrl+Enter saves and opens it.
+- **Delete** – click any neuron and press **Delete** twice to move that note to Obsidian's trash. Its neuron disappears straight away.
 - **Glass brain** – a holographic brain shell (hemispheres, folds, cerebellum and brain stem) that glows brightest along its edges, with your notes floating inside.
 - **Thought cascades** – every so often a neuron fires and the signal ripples outward through its neighbours, lighting them up as it goes.
 - **Shockwave on click** – choosing a neuron sends a wave of light across the brain and a burst of sparks along its synapses.
