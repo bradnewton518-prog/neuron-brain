@@ -1,4 +1,4 @@
-import { Plugin, ItemView } from 'obsidian';
+import { Plugin, ItemView, getAllTags } from 'obsidian';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -9,6 +9,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { shellShader, nodeShader, pulseShader, arteryShader, heartShader, dustShader, FinishShader } from './fx.js';
 import { sampleHeart, insideChambers, AORTA_ROOT, AORTA_UP, AORTA_ARCH, CAROTIDS } from './heart.js';
 import { nervousSystem, vertebrae, sp } from './nerves.js';
+import { EYES, CHIASM, visualPath, KIDNEYS, SPLEEN, AORTA_LOW, IVC_LOW, kidneyField, spleenField, sampleField, sampleEye } from './organs.js';
 import { LUNG_C, HILUM, TRACHEA, oneLung, sampleLung, bronchi, insideLung } from './lungs.js';
 
 const SHELL_COLOR = new THREE.Color(0.55, 0.68, 1.0);
@@ -20,7 +21,7 @@ const FAR = 1e4;          // parks unused sparks out of view
 /* ---------- the heart: holds the vault's core notes and pumps them up to the brain ---------- */
 const HEART_POS = new THREE.Vector3(0.05, -1.76, 0.15), HEART_S = 0.36;
 const HEART_M = new THREE.Matrix4().compose(HEART_POS, new THREE.Quaternion().setFromEuler(new THREE.Euler(0.12, 0.25, 0)), new THREE.Vector3(HEART_S, HEART_S, HEART_S));
-const VIEW_CENTER = new THREE.Vector3(0, -0.72, 0), VIEW_DIST = 3.8;
+const VIEW_CENTER = new THREE.Vector3(0, -0.85, 0), VIEW_DIST = 4.0;
 const BEAT_T = 1.05;       // seconds per heartbeat
 const ART_S = 160;         // samples along each artery
 const BLOB_TRAIL = 7, BLOB_SLOTS = 48;
@@ -33,6 +34,7 @@ const BEAT_LEAD = 0.45, BREATH_LEAD = 0.6; // seconds a nerve command needs to r
 const STEM_PATH = [[0, -0.5, -0.38], [0, -0.8, -0.38]];
 const vagusPath = s => [[s * 0.11, -0.98, -0.33], [s * 0.12, -1.12, -0.25], [s * 0.16, -1.26, -0.08], [s * 0.18, -1.4, -0.04]];
 const cardiacEnd = s => [heartAt([s * 0.3, 0.6, 0.3]), heartAt([s * 0.25, -0.2, 0.8])];
+const SWARM_MAX = 160;     // immune cells that can circle problem notes at once
 const NERVE_SPEED = 2.2;   // world units per second for sensations and movement signals
 // where blood from each lung enters the heart (pulmonary veins), and the left atrium it fills
 const PULM_VEIN = [[-0.12, 0.56, -0.85], [0.95, 0.6, -0.7]], LEFT_ATRIUM = [0.36, 0.55, -0.38];
@@ -209,6 +211,9 @@ class NeuronBrainView extends ItemView {
       }, 1200);
     }));
     this.linkCount = linkCount;
+    // the eyes follow the note you have open: Obsidian tells plugins when a note is opened or tabs change
+    this.registerEvent(this.app.workspace.on('file-open', f => { if (f) this.look(f.path); }));
+    this.registerEvent(this.app.workspace.on('layout-change', () => this.refreshOpen()));
     setTimeout(() => { if (!this.G) this.build(); }, 300);
   }
 
@@ -246,6 +251,7 @@ class NeuronBrainView extends ItemView {
     this.buildHeart();
     this.buildLungs();
     this.buildNerves();
+    this.buildOrgans();
     this.buildDust();
     this.vessels = new THREE.Group(); scene.add(this.vessels);
 
@@ -262,6 +268,7 @@ class NeuronBrainView extends ItemView {
     el.addEventListener('pointerdown', e => down = [e.clientX, e.clientY]);
     el.addEventListener('pointerup', e => {
       if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
+      const org = this.pickOrgan(e); if (org) { this.clickOrgan(org); return; }
       const i = this.pick(e); if (i < 0) return;
       if (e.ctrlKey || e.metaKey) this.openNote(i); else this.select(i);
     });
@@ -638,7 +645,10 @@ class NeuronBrainView extends ItemView {
       const i = idx.get(src); if (i === undefined) continue;
       for (const dst in rl[src]) { const j = idx.get(dst); if (j !== undefined && j !== i) set.add(Math.min(i, j) * 1e6 + Math.max(i, j)); }
     }
-    return { paths: files.map(f => f.path), names: files.map(f => f.basename), mtimes: files.map(f => f.stat?.mtime || 0), edges: [...set].map(v => [Math.floor(v / 1e6), v % 1e6]) };
+    const ul = this.app.metadataCache.unresolvedLinks || {};
+    const tags = files.map(f => { const c = this.app.metadataCache.getFileCache(f); return c ? (getAllTags(c) || []) : []; });
+    return { tags, broken: files.map(f => Object.keys(ul[f.path] || {})), sizes: files.map(f => f.stat?.size ?? 1),
+      paths: files.map(f => f.path), names: files.map(f => f.basename), mtimes: files.map(f => f.stat?.mtime || 0), edges: [...set].map(v => [Math.floor(v / 1e6), v % 1e6]) };
   }
 
   build() {
@@ -676,6 +686,14 @@ class NeuronBrainView extends ItemView {
       const isHub = new Uint8Array(n); hubOf.forEach(h => h >= 0 && (isHub[h] = 1)); cores.forEach(i => isHub[i] = 1);
       const coreOf = adj.map(list => list.filter(j => isCore[j]));
       const G = this.G = { coreOf, n, names: data.names, paths: data.paths, edges: data.edges, adj, pos, deg, cl, hubOf, isHub, csize, cores, isCore, orphans, isOrphan, fresh, isFresh, mtimes: data.mtimes };
+      G.pathIdx = new Map(data.paths.map((p, k) => [p, k]));
+      // kidneys filter by tag; the spleen looks after notes with broken links or nothing in them
+      const tagMap = new Map();
+      data.tags.forEach((ts, k) => new Set(ts.map(t => t.replace(/^#/, '').toLowerCase())).forEach(t => { if (!tagMap.has(t)) tagMap.set(t, []); tagMap.get(t).push(k); }));
+      G.tags = [...tagMap.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 30).map(([name, notes]) => ({ name, notes }));
+      G.broken = data.broken; G.empty = data.sizes.map(z => z < 20);
+      G.problems = data.paths.map((_, k) => k).filter(k => G.broken[k].length || G.empty[k]).sort((a, b) => (G.broken[b].length + G.empty[b] * 3) - (G.broken[a].length + G.empty[a] * 3));
+      G.isProblem = new Uint8Array(n); G.problems.forEach(k => G.isProblem[k] = 1);
 
       // neurons
       const geo = this.nodeGeo = new THREE.BufferGeometry();
@@ -769,8 +787,9 @@ class NeuronBrainView extends ItemView {
         ...top.map(({ h }) => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl', text: G.names[h] }), i: h }))];
       this.buildVessels(G);
       this.buildOxygen(G);
+      this.resetOrgans(G);
 
-      this.stats.setText(`${this.app.vault.getName()} · ${n} notes · ${data.edges.length} synapses · ${cl.count} clusters · ${cores.length} core functions · ${fresh.length} fresh · ${orphans.length} unlinked`);
+      this.stats.setText(`${this.app.vault.getName()} · ${n} notes · ${data.edges.length} synapses · ${cl.count} clusters · ${cores.length} core functions · ${fresh.length} fresh · ${orphans.length} unlinked · ${G.problems.length} need care`);
       this.datalist.empty(); G.names.slice().sort().forEach(s => this.datalist.createEl('option', { value: s }));
       this.closePanel();
       this.introT0 = this.clock.elapsedTime; // replay the grow-in
@@ -791,6 +810,7 @@ class NeuronBrainView extends ItemView {
   }
 
   onHover(e) {
+    if (this.hoverOrgan(e)) return;
     const i = this.pick(e), r = this.wrap.getBoundingClientRect();
     const canvas = this.renderer.domElement;
     if (i < 0) { this.tip.hide(); canvas.removeClass('nv-hovering'); return; }
@@ -800,11 +820,204 @@ class NeuronBrainView extends ItemView {
     canvas.addClass('nv-hovering');
   }
 
+  // ---------- eyes, kidneys and spleen ----------
+  tubeCloud(list, mat) {
+    const P = [], U = [], R = [], tmp = [0, 0, 0];
+    for (const nv of list) {
+      const path = this.curve(nv.pts), n = Math.max(12, this.pathLen(path) * (nv.d || 600) | 0);
+      for (let q = 0; q < n; q++) { this.sampleArt(path, rand(), tmp, 0); P.push(tmp[0] + gauss() * nv.r, tmp[1] + gauss() * nv.r, tmp[2] + gauss() * nv.r); U.push(nv.u); R.push(rand()); }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P), 3));
+    g.setAttribute('u', new THREE.BufferAttribute(new Float32Array(U), 1)); g.setAttribute('rnd', new THREE.BufferAttribute(new Float32Array(R), 1));
+    const pts = new THREE.Points(g, mat); pts.frustumCulled = false; this.scene.add(pts); return pts;
+  }
+  tubeMat(a, b, px = 0.9) {
+    return new THREE.ShaderMaterial({
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * px }, uIntro: this.fxU.uIntro, beat: { value: 0 }, colA: { value: new THREE.Color(...a) }, colB: { value: new THREE.Color(...b) } },
+      vertexShader: arteryShader.vertex, fragmentShader: arteryShader.fragment, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+  }
+  organPoints(d, px, mirror = 1) {
+    if (mirror < 0) for (let k = 0; k < d.pos.length; k += 3) { d.pos[k] *= -1; d.nrm[k] *= -1; }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(d.pos, 3)); g.setAttribute('nrm', new THREE.BufferAttribute(d.nrm, 3));
+    g.setAttribute('rnd', new THREE.BufferAttribute(d.rnd, 1)); g.setAttribute('crease', new THREE.BufferAttribute(d.crease, 1));
+    g.setAttribute('col', new THREE.BufferAttribute(d.col, 3)); g.setAttribute('part', new THREE.BufferAttribute(d.part, 1));
+    const m = new THREE.ShaderMaterial({
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * px }, uIntro: this.fxU.uIntro, sys: { value: 0 }, atr: { value: 0 }, gain: { value: 1 } },
+      vertexShader: heartShader.vertex, fragmentShader: heartShader.fragment, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    return new THREE.Points(g, m);
+  }
+  makePool(n, trail, color, hot, size) {
+    const g = new THREE.BufferGeometry(), fade = new Float32Array(n * trail), kind = new Float32Array(n * trail).fill(1);
+    for (let q = 0; q < n; q++) for (let k = 0; k < trail; k++) fade[q * trail + k] = 1 - k / trail;
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * trail * 3).fill(FAR), 3));
+    g.setAttribute('fade', new THREE.BufferAttribute(fade, 1)); g.setAttribute('kind', new THREE.BufferAttribute(kind, 1));
+    const m = new THREE.ShaderMaterial({
+      uniforms: { px: { value: this.renderer.getPixelRatio() }, uSize: { value: size }, color: { value: new THREE.Color(...color) }, hot: { value: new THREE.Color(...hot) } },
+      vertexShader: pulseShader.vertex, fragmentShader: pulseShader.fragment, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    const pts = new THREE.Points(g, m); pts.frustumCulled = false; this.scene.add(pts);
+    return { points: pts, trail, slots: Array.from({ length: n }, () => ({ alive: false, x: 0, dur: 1, path: null, done: null })) };
+  }
+  launch(pool, path, dur, done) { const p = pool.slots.find(q => !q.alive); if (p) Object.assign(p, { alive: true, x: 0, dur, path, done }); }
+  runPool(pool, dt, gap) {
+    const arr = pool.points.geometry.attributes.position.array, T = pool.trail;
+    pool.slots.forEach((p, q) => {
+      const o = q * T * 3;
+      if (p.alive) { p.x += dt / p.dur; if (p.x >= 1) { p.alive = false; p.done?.(); } }
+      if (!p.alive) { for (let k = 0; k < T * 3; k++) arr[o + k] = FAR; return; }
+      for (let k = 0; k < T; k++) { const x = p.x - k * gap; if (x < 0) { arr[o + k * 3] = arr[o + k * 3 + 1] = arr[o + k * 3 + 2] = FAR; continue; } this.sampleArt(p.path, x, arr, o + k * 3); }
+    });
+    pool.points.geometry.attributes.position.needsUpdate = true;
+  }
+
+  buildOrgans() {
+    seed = 1234;
+    // eyes, each in a group so it can turn to look and blink
+    this.eyes = EYES.map(c => {
+      const pts = this.organPoints(sampleEye(2600, rand), 0.85), grp = new THREE.Group();
+      grp.position.fromArray(c); grp.add(pts); this.scene.add(grp);
+      return { grp, mat: pts.material };
+    });
+    this.gazeObj = new THREE.Object3D(); this.gazeJitter = new THREE.Vector3(); this.nextSaccade = 0; this.nextBlink = 3; this.blinkT = -1;
+    // optic nerves cross under the brain, then the visual pathway runs back to the vision area
+    const eyeBack = s => [EYES[s < 0 ? 0 : 1][0], EYES[0][1], EYES[0][2] - 0.13];
+    this.opticPath = s => [EYES[s < 0 ? 0 : 1], eyeBack(s), [s * 0.15, -0.34, 0.85], CHIASM, ...visualPath(s)];
+    this.tubeCloud([-1, 1].flatMap(s => [{ pts: [eyeBack(s), [s * 0.15, -0.34, 0.85], CHIASM], r: 0.008, u: 0 }, { pts: [CHIASM, ...visualPath(s)], r: 0.006, u: 0.6, d: 500 }]),
+      this.opticMat = this.tubeMat([0.75, 0.95, 1.0], [0.4, 0.6, 0.95]));
+    // kidneys with their blood vessels and ureters
+    this.kidneys = KIDNEYS.map((c, i) => {
+      const s = i ? 1 : -1;
+      const d = sampleField(kidneyField, [0.13, 0.21, 0.1], 2600, rand, (x, y, z) => x < -0.06 ? [0.95, 0.55, 0.5, 0.3] : [0.78, 0.26, 0.32, 0]);
+      const pts = this.organPoints(d, 0.9, s); pts.position.fromArray(c); this.scene.add(pts);
+      return { pts, mat: pts.material, hilum: [c[0] - s * 0.1, c[1], c[2] + 0.02] };
+    });
+    this.vesselMat2 = this.tubeMat([1.0, 0.3, 0.35], [0.4, 0.45, 1.0]);
+    const aortaTop = heartAt([0.64, 0.6, -0.52]).toArray(), ivcTop = heartAt([-0.58, -0.45, -0.25]).toArray();
+    this.tubeCloud([
+      { pts: [aortaTop, [0.06, -2.2, -0.42], AORTA_LOW], r: 0.012, u: 0 }, { pts: [ivcTop, [-0.08, -2.3, -0.38], IVC_LOW], r: 0.012, u: 1 },
+      ...this.kidneys.flatMap(k => [{ pts: [AORTA_LOW, k.hilum], r: 0.006, u: 0 }, { pts: [IVC_LOW, [k.hilum[0], k.hilum[1] + 0.03, k.hilum[2] + 0.02]], r: 0.006, u: 1 }]),
+      { pts: [[0.06, -2.45, -0.42], [0.4, -2.42, -0.3], [SPLEEN[0] - 0.08, SPLEEN[1], SPLEEN[2]]], r: 0.005, u: 0 }
+    ], this.vesselMat2);
+    this.ureterMat = this.tubeMat([1.0, 0.9, 0.5], [0.8, 0.7, 0.35], 0.8);
+    this.tubeCloud(this.kidneys.map((k, i) => { const s = i ? 1 : -1; return { pts: [k.hilum, [s * 0.3, -2.85, -0.36], [s * 0.2, -3.2, -0.2]], r: 0.004, u: 0.3 }; }), this.ureterMat);
+    // spleen
+    const sd = sampleField(spleenField, [0.12, 0.22, 0.13], 2200, rand, (x, y, z) => x < -0.05 ? [0.75, 0.45, 0.95, 0.3] : [0.52, 0.26, 0.78, 0]);
+    this.spleen = this.organPoints(sd, 0.9); this.spleen.position.fromArray(SPLEEN); this.scene.add(this.spleen);
+    // eye beams (cyan), immune cells on their way (white) and the swarms circling problem notes
+    this.beams = this.makePool(12, 6, [0.55, 0.95, 1.0], [0.95, 1.0, 1.0], 1.1);
+    this.immune = this.makePool(24, 3, [0.92, 0.92, 1.0], [1.0, 1.0, 1.0], 0.75);
+    this.swarmPool = this.makePool(SWARM_MAX, 1, [0.92, 0.92, 1.0], [1.0, 1.0, 1.0], 0.5);
+    this.swarm = [];
+  }
+
+  resetOrgans(G) {
+    this.swarm = []; this.tagLock = null; this.tagIdx = -1; this.nextFilter = 2; this.nextImmune = 1; this.spleenIdx = 0; this.kidneyGlow = 0; this.nextBeam = 3;
+    for (const P of [this.beams, this.immune]) P.slots.forEach(p => p.alive = false);
+    const mk = text => this.labelBox.createDiv({ cls: 'nv-lbl nv-organ', text });
+    this.organLbl = { eye: mk(''), kidney: mk(G.tags.length ? '' : 'no tags yet'), spleen: mk(G.problems.length ? `${G.problems.length} need care` : 'all healthy') };
+    this.refreshOpen();
+    // the note you're on, or else the last one you had open
+    const recent = [this.app.workspace.getActiveFile()?.path, ...(this.app.workspace.getLastOpenFiles?.() || [])];
+    const f = recent.find(p => p && G.pathIdx.has(p));
+    if (f) this.look(f, true);
+  }
+
+  refreshOpen() {
+    const G = this.G; if (!G) return;
+    G.open = new Set(this.app.workspace.getLeavesOfType('markdown').map(l => G.pathIdx.get(l.view?.file?.path)).filter(i => i !== undefined));
+  }
+
+  // you opened a note: both eyes send a beam along the optic nerves to its neuron
+  look(path, quiet) {
+    const G = this.G; if (!G) return; const i = G.pathIdx.get(path); if (i === undefined) return;
+    this.seen = i; this.organLbl?.eye.setText(`looking at · ${G.names[i]}`); this.refreshOpen();
+    if (!quiet) this.beam();
+  }
+  beam() {
+    const G = this.G, i = this.seen; if (!G || i === undefined || !this.beams) return;
+    for (const s of [-1, 1]) {
+      const tgt = new THREE.Vector3().fromArray(G.pos, i * 3), occ = visualPath(s)[3], mid = new THREE.Vector3(...occ).lerp(tgt, 0.5);
+      const path = this.curve([...this.opticPath(s), mid, tgt]);
+      this.launch(this.beams, path, this.pathLen(path) / 2.4, () => { G.flash[i] = Math.max(G.flash[i], 1.2); });
+    }
+    this.nextBeam = 6;
+  }
+
+  // the kidneys filter one tag at a time: every note with it sparkles
+  filterTag(k, lock) {
+    const G = this.G; if (!G?.tags.length) return;
+    const tg = G.tags[k % G.tags.length]; this.tagIdx = k; this.kidneyGlow = 1;
+    this.organLbl.kidney.setText(`#${tg.name} · ${tg.notes.length} note${tg.notes.length > 1 ? 's' : ''}`);
+    for (const i of tg.notes.slice(0, 400)) if (!G.big[i]) G.flash[i] = Math.max(G.flash[i], 0.8);
+    if (!lock) return;
+    this.closePanel(); this.tagLock = tg;
+    const a = this.nodeGeo.attributes.alpha, on = new Set(tg.notes);
+    for (let i = 0; i < G.n; i++) a.array[i] = on.has(i) ? 1.3 : 0.08; a.needsUpdate = true;
+    this.edgeLines.material.opacity = this.edgeLines.userData.base * 0.2;
+    const panel = this.panel; panel.empty();
+    panel.createSpan({ cls: 'nv-x', text: '✕' }).onclick = () => this.release();
+    panel.createEl('h2', { text: '#' + tg.name });
+    panel.createDiv({ cls: 'nv-meta', text: `${tg.notes.length} notes with this tag · filtered by the kidneys. Click a kidney again for the next tag.` });
+    panel.createDiv({ cls: 'nv-sec', text: 'Notes' });
+    tg.notes.slice(0, 80).forEach(j => { const l = panel.createEl('a', { text: G.names[j] }); l.title = G.paths[j]; l.onclick = ev => (ev.ctrlKey || ev.metaKey) ? this.openNote(j) : this.select(j); });
+    if (tg.notes.length > 80) panel.createDiv({ cls: 'nv-meta', text: `+ ${tg.notes.length - 80} more` });
+    panel.show(); this.wrap.focus();
+  }
+
+  // white blood cells leave the spleen for a note that needs care, then circle it
+  sendImmune() {
+    const G = this.G; if (!G?.problems.length) return;
+    const targets = G.problems.slice(0, 40), counts = new Map(); this.swarm.forEach(c => counts.set(c.note, (counts.get(c.note) || 0) + 1));
+    const i = targets.find(k => (counts.get(k) || 0) < 4) ?? targets[(rand() * targets.length) | 0];
+    const tgt = new THREE.Vector3().fromArray(G.pos, i * 3), top = new THREE.Vector3(0, -0.55, -0.38), mid = top.clone().lerp(tgt, 0.5); mid.y += 0.1;
+    const path = this.curve([SPLEEN, [0.4, -2.42, -0.3], [0.06, -2.3, -0.44], [0.05, -1.7, -0.42], [0, -1.24, -0.33], [0, -1.1, -0.38], top, mid, tgt]);
+    this.launch(this.immune, path, this.pathLen(path) / 1.8, () => {
+      if (this.swarm.length >= SWARM_MAX) this.swarm.shift();
+      const ax = new THREE.Vector3(rand() - 0.5, rand() - 0.5, rand() - 0.5).normalize(), u = new THREE.Vector3(1, 0, 0).cross(ax).normalize(), v = ax.clone().cross(u);
+      this.swarm.push({ note: i, a: rand() * 6.28, r: 0.025 + rand() * 0.02, sp: 2 + rand() * 2, u, v });
+    });
+  }
+
+  organAt(e) {
+    const r = this.renderer.domElement.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+    const spots = [...EYES.map(c => ['eye', c]), ...KIDNEYS.map(c => ['kidney', c]), ['spleen', SPLEEN]];
+    let best = null, bd = 30 * 30;
+    for (const [name, c] of spots) {
+      this.v3.set(...c).project(this.camera); if (this.v3.z > 1) continue;
+      const dx = (this.v3.x * .5 + .5) * r.width - mx, dy = (-this.v3.y * .5 + .5) * r.height - my, d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = name; }
+    }
+    return best;
+  }
+  pickOrgan(e) { return this.G ? this.organAt(e) : null; }
+  clickOrgan(org) {
+    const G = this.G;
+    if (org === 'eye') { if (this.seen !== undefined) this.openNote(this.seen); }
+    else if (org === 'kidney') { if (G.tags.length) this.filterTag(this.tagLock ? this.tagIdx + 1 : Math.max(0, this.tagIdx), true); }
+    else if (org === 'spleen') { if (G.problems.length) this.select(G.problems[(this.spleenIdx++) % Math.min(40, G.problems.length)]); }
+  }
+  hoverOrgan(e) {
+    const org = this.G ? this.organAt(e) : null, canvas = this.renderer.domElement;
+    if (!org) return false;
+    const G = this.G, r = this.wrap.getBoundingClientRect();
+    const text = org === 'eye' ? ['Eyes', this.seen !== undefined ? `looking at ${G.names[this.seen]} · click to open it` : 'open a note and the eyes will look at it']
+      : org === 'kidney' ? ['Kidneys', G.tags.length ? `filtering ${G.tags.length} tags · click to lock onto one` : 'no tags in this vault yet']
+      : ['Spleen', G.problems.length ? `${G.problems.length} notes need care (broken links or empty) · click to visit one` : 'every note is healthy'];
+    this.tip.empty(); this.tip.setText(text[0]); this.tip.createEl('small', { text: text[1] });
+    this.tip.setCssProps({ '--nv-x': `${e.clientX - r.left + 14}px`, '--nv-y': `${e.clientY - r.top + 10}px` }); this.tip.show();
+    canvas.addClass('nv-hovering'); return true;
+  }
+
   describe(i) {
     const G = this.G, days = Math.max(0, Math.round((Date.now() - G.mtimes[i]) / 864e5));
-    if (G.isOrphan[i]) return 'no links yet · breathing out in the lungs';
+    const care = G.broken[i].length ? ` · ${G.broken[i].length} broken link${G.broken[i].length > 1 ? 's' : ''}, immune cells on it` : G.empty[i] ? ' · empty note, immune cells on it' : '';
+    if (G.isOrphan[i]) return 'no links yet · breathing out in the lungs' + care;
     const tag = G.isCore[i] ? ' · core function' : G.isFresh[i] ? ` · fresh air, edited ${days === 0 ? 'today' : days + 'd ago'}` : G.isHub[i] ? ' · cluster core' : '';
-    return `${G.deg[i]} synapses${tag}`;
+    return `${G.deg[i]} synapses${tag}${care}`;
   }
 
   openNote(i) { this.app.workspace.openLinkText(this.G.paths[i], '', 'tab'); }
@@ -840,6 +1053,10 @@ class NeuronBrainView extends ItemView {
     if (links.length) panel.createDiv({ cls: 'nv-sec', text: 'Synapses' });
     links.slice(0, 60).forEach(j => { const l = panel.createEl('a', { text: G.names[j] }); l.title = G.paths[j]; l.onclick = ev => (ev.ctrlKey || ev.metaKey) ? this.openNote(j) : this.select(j); });
     if (links.length > 60) panel.createDiv({ cls: 'nv-meta', text: `+ ${links.length - 60} more` });
+    if (G.broken[i].length) {
+      panel.createDiv({ cls: 'nv-sec', text: 'Broken links (notes that don\'t exist yet)' });
+      G.broken[i].slice(0, 30).forEach(b => panel.createDiv({ cls: 'nv-meta', text: b }));
+    } else if (G.empty[i]) panel.createDiv({ cls: 'nv-sec', text: 'This note is empty' });
     panel.show();
   }
 
@@ -851,7 +1068,7 @@ class NeuronBrainView extends ItemView {
   }
 
   release() {
-    this.closePanel();
+    this.closePanel(); this.tagLock = null;
     const dir = this.camera.position.clone().sub(this.controls.target).normalize();
     this.camTarget = { target: VIEW_CENTER.clone(), pos: VIEW_CENTER.clone().add(dir.multiplyScalar(VIEW_DIST)) };
     this.controls.autoRotate = true;
@@ -996,6 +1213,46 @@ class NeuronBrainView extends ItemView {
       if (any) this.nodeGeo.attributes.flash.needsUpdate = true;
     }
     this.controls.update();
+    // eyes follow the viewer with little darting movements, and blink now and then
+    if (this.eyes) {
+      if ((this.nextSaccade -= dt) <= 0) { this.nextSaccade = 0.8 + rand() * 1.8; this.gazeJitter.set((rand() - 0.5) * 0.6, (rand() - 0.5) * 0.4, 0); }
+      if ((this.nextBlink -= dt) <= 0) { this.nextBlink = 3 + rand() * 4; this.blinkT = 0; }
+      let lid = 0; if (this.blinkT >= 0) { this.blinkT += dt; lid = Math.sin(Math.min(1, this.blinkT / 0.18) * Math.PI); if (this.blinkT > 0.18) this.blinkT = -1; }
+      const look = this.camera.position.clone().add(this.gazeJitter);
+      for (const E of this.eyes) {
+        this.gazeObj.position.copy(E.grp.position); this.gazeObj.lookAt(look);
+        E.grp.quaternion.slerp(this.gazeObj.quaternion, 0.12); E.grp.scale.set(1, 1 - 0.85 * lid, 1);
+        E.mat.uniforms.t.value = t; E.mat.uniforms.gain.value = 1 - 0.7 * lid;
+      }
+      this.opticMat.uniforms.t.value = t; this.vesselMat2.uniforms.t.value = t; this.ureterMat.uniforms.t.value = t;
+      this.vesselMat2.uniforms.beat.value = beat;
+      this.kidneyGlow *= Math.exp(-dt * 1.5);
+      for (const K of this.kidneys) { K.mat.uniforms.t.value = t; K.mat.uniforms.gain.value = 1 + 1.2 * this.kidneyGlow + (this.tagLock ? 0.5 : 0); }
+      this.spleen.material.uniforms.t.value = t; this.spleen.material.uniforms.gain.value = 1 + 0.3 * Math.sin(t * 1.3);
+      if (G && intro >= 1) {
+        if ((this.nextBeam -= dt) <= 0) this.beam();
+        if (!this.tagLock && (this.nextFilter -= dt) <= 0) { this.nextFilter = 6; this.filterTag(this.tagIdx + 1, false); }
+        if ((this.nextImmune -= dt) <= 0) { this.nextImmune = 1.1 + rand() * 0.8; this.sendImmune(); }
+      }
+      this.runPool(this.beams, dt, 0.008); this.runPool(this.immune, dt, 0.01);
+      // immune cells circle the notes they reached
+      const sw = this.swarmPool.points.geometry.attributes.position.array; sw.fill(FAR);
+      if (G) this.swarm.forEach((c, k) => {
+        c.a += dt * c.sp; const ca = Math.cos(c.a) * c.r, sa = Math.sin(c.a) * c.r;
+        sw[k * 3] = G.pos[c.note * 3] + c.u.x * ca + c.v.x * sa; sw[k * 3 + 1] = G.pos[c.note * 3 + 1] + c.u.y * ca + c.v.y * sa; sw[k * 3 + 2] = G.pos[c.note * 3 + 2] + c.u.z * ca + c.v.z * sa;
+      });
+      this.swarmPool.points.geometry.attributes.position.needsUpdate = true;
+      // notes open in tabs glow softly
+      if (G?.open) { for (const i of G.open) G.flash[i] = Math.max(G.flash[i], 0.3); this.nodeGeo.attributes.flash.needsUpdate = true; }
+    }
+    if (G && this.organLbl) {
+      const w = this.wrap.clientWidth, h = this.wrap.clientHeight;
+      const spots = [[this.organLbl.eye, [0, -0.52, 1.1], this.seen !== undefined], [this.organLbl.kidney, [0, -2.9, -0.45], true], [this.organLbl.spleen, [SPLEEN[0] + 0.12, SPLEEN[1] - 0.3, SPLEEN[2]], true]];
+      for (const [el, p, show] of spots) {
+        this.v3.set(...p).project(this.camera);
+        el.setCssProps({ '--nv-o': String(show && this.v3.z < 1 ? 0.75 : 0), '--nv-x': `${(this.v3.x * .5 + .5) * w}px`, '--nv-y': `${(-this.v3.y * .5 + .5) * h}px` });
+      }
+    }
     if (G && this.labels) {
       const w = this.wrap.clientWidth, h = this.wrap.clientHeight, placed = [], camD = this.camera.position.distanceTo(this.controls.target);
       for (const { el, i } of this.labels) {
