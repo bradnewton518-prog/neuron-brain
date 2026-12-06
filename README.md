@@ -1,0 +1,60 @@
+# Neuron Brain
+
+See your vault as a living brain. Every note is a glowing neuron floating inside the dark outline of a brain, links between notes are synapses with sparks of light travelling along them, and notes that link to each other gather into bright clusters of ideas.
+
+![Neuron Brain view](screenshot.jpg)
+
+## Features
+
+- **3D brain view** – a faint, glowing brain shell (hemispheres, folds, cerebellum and brain stem) with your notes inside it.
+- **Idea clusters** – notes are grouped by how they link to each other. Each cluster has a large, bright core neuron (its most-linked note), and the biggest clusters are labelled.
+- **Firing synapses** – your links are drawn as faint lines with pulses of light running along them.
+- **Trace a thought** – click a neuron to fly to it and light up everything it links to. A side panel lists those notes so you can hop between them.
+- **Open notes** – use the **Open note** button in the panel, or Ctrl/Cmd-click a neuron, to open it in a new tab.
+- **Search** – jump to any note by name.
+- **Live vault data** – reads your notes and links straight from your vault. Press **Rewire** after adding notes or links to regrow the brain.
+
+## Usage
+
+Click the brain icon in the left ribbon, or run **Neuron Brain: Open brain view** from the command palette.
+
+| Action | Result |
+| --- | --- |
+| Drag | Rotate the brain |
+| Scroll | Zoom |
+| Click a neuron | Trace its synapses |
+| Ctrl/Cmd-click a neuron | Open the note |
+| Esc | Release the selection and zoom back out |
+
+Home or index notes that link to almost every note would turn the brain into one white blur, so their links only appear when you click them.
+
+## Installation
+
+### From Community plugins
+
+1. Open **Settings → Community plugins** and turn off Restricted mode.
+2. Click **Browse**, search for **Neuron Brain** and install it.
+3. Enable it.
+
+### Manually
+
+1. Download `main.js`, `manifest.json` and `styles.css` from the [latest release](../../releases/latest).
+2. Put them in `<your vault>/.obsidian/plugins/neuron-brain/`.
+3. Reload the app and enable **Neuron Brain** under **Settings → Community plugins**.
+
+## Privacy
+
+Everything runs locally. The plugin makes no network requests and sends nothing anywhere.
+
+## Development
+
+```bash
+npm install
+npm run build   # writes main.js
+```
+
+Built with [three.js](https://threejs.org/) (MIT).
+
+## License
+
+MIT
