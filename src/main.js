@@ -20,7 +20,7 @@ const FAR = 1e4;          // parks unused sparks out of view
 /* ---------- the heart: holds the vault's core notes and pumps them up to the brain ---------- */
 const HEART_POS = new THREE.Vector3(0.05, -1.76, 0.15), HEART_S = 0.36;
 const HEART_M = new THREE.Matrix4().compose(HEART_POS, new THREE.Quaternion().setFromEuler(new THREE.Euler(0.12, 0.25, 0)), new THREE.Vector3(HEART_S, HEART_S, HEART_S));
-const VIEW_CENTER = new THREE.Vector3(0, -0.85, 0), VIEW_DIST = 4.0;
+const VIEW_CENTER = new THREE.Vector3(0, -0.72, 0), VIEW_DIST = 3.8;
 const BEAT_T = 1.05;       // seconds per heartbeat
 const ART_S = 160;         // samples along each artery
 const BLOB_TRAIL = 7, BLOB_SLOTS = 48;

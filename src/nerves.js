@@ -51,60 +51,12 @@ export function nervousSystem(heartAt, HILUM, rand) {
       const a = ex(n, s), y = a[1];
       const end = add([a, [s * 0.2, y - 0.03, a[2] + 0.18], [s * 0.3, y - 0.06, a[2] + 0.36]], 0.004, 0.7, 450);
       add([end[1], [s * 0.34, y + 0.03, a[2] + 0.2]], 0.003, 0.9, 400);
+      sensors.push({ pts: end.slice().reverse(), level: n });
     }
     // phrenic nerve (C3–C5): down between the heart and lung to fan out over the diaphragm
     const ph = add([ex('C4', s), [s * 0.22, -1.3, -0.2], [s * 0.38, -1.5, 0.12], [s * 0.43, -1.85, 0.2], [s * 0.45, -2.2, 0.12], [s * 0.46, -2.3, 0.05]], 0.005, 0.35, 700);
     for (let b = 0; b < 6; b++) { const a = b / 6 * Math.PI * 2; add([ph[5], [s * 0.46 + Math.cos(a) * 0.25, -2.33, 0.05 + Math.sin(a) * 0.25], [s * 0.46 + Math.cos(a) * 0.42, -2.38, 0.05 + Math.sin(a) * 0.4]], 0.003, 0.85, 400); }
     sensors.push({ pts: ph.slice().reverse(), level: 'C4' });
-
-    // brachial plexus (C5–T1): five roots merge into trunks and cords, then run down the arm
-    const trunk = [s * 0.32, -1.33, -0.4], cord = [s * 0.55, -1.38, -0.32], axilla = [s * 0.85, -1.45, -0.22];
-    for (const n of ['C5', 'C6', 'C7', 'C8', 'T1']) add([ex(n, s), [s * 0.2, (ex(n, s)[1] + trunk[1]) / 2, -0.45], trunk], 0.005, 0.25, 700);
-    add([trunk, cord, axilla], 0.011, 0.2, 800);
-    const shoulder = [s * 1.05, -1.55, -0.2], elbow = [s * 1.3, -2.45, -0.12], wrist = [s * 1.42, -3.35, 0.0], hand = [s * 1.45, -3.58, 0.02];
-    const median = add([axilla, shoulder, [s * 1.2, -1.95, -0.16], elbow, [s * 1.37, -2.95, -0.03], wrist, hand], 0.007, 0.3, 600);
-    const ulnar = add([axilla, [s * 1.02, -1.58, -0.26], [s * 1.16, -1.98, -0.24], [s * 1.25, -2.45, -0.2], [s * 1.33, -2.95, -0.1], [s * 1.38, -3.35, -0.05], [s * 1.4, -3.58, -0.03]], 0.006, 0.3, 600);
-    const radial = add([axilla, [s * 1.0, -1.6, -0.3], [s * 1.18, -1.95, -0.3], [s * 1.34, -2.4, -0.16], [s * 1.43, -2.95, -0.05], [s * 1.47, -3.35, 0.02], [s * 1.5, -3.55, 0.04]], 0.006, 0.3, 600);
-    add([axilla, [s * 1.0, -1.5, -0.32], [s * 1.08, -1.6, -0.36]], 0.004, 0.7, 450); // axillary nerve
-    add([axilla, [s * 1.06, -1.7, -0.12], [s * 1.2, -2.1, -0.08], [s * 1.28, -2.4, -0.04]], 0.004, 0.6, 450); // musculocutaneous
-    // fingers: the median and ulnar nerves split into digital branches
-    for (let f = 0; f < 5; f++) {
-      const from = f < 3 ? median[6] : ulnar[6], tip = [s * (1.36 + f * 0.035), -3.85 + (f === 0 ? 0.12 : f === 4 ? 0.05 : 0), 0.06 - f * 0.025];
-      const end = add([from, [(from[0] + tip[0]) / 2, (from[1] + tip[1]) / 2, (from[2] + tip[2]) / 2 + 0.01], tip], 0.003, 0.75, 500);
-      sensors.push({ pts: [end[2], end[1], ...(f < 3 ? median : ulnar).slice().reverse(), cord, trunk, ex('C7', s)], level: 'C7' });
-    }
-    sensors.push({ pts: [...radial].reverse().concat([cord, trunk, ex('C6', s)]), level: 'C6' });
-
-    // intercostal nerves (T1–T12): each follows its rib around the chest to the front
-    for (let k = 1; k <= 12; k++) {
-      const a = ex('T' + k, s), y = a[1], upper = k <= 6;
-      const side = [s * 1.0, y - 0.2, 0.12];
-      const pts = [a, [s * 0.14, y, a[2] - 0.01], [s * 0.45, y - 0.02, a[2] + 0.02], [s * 0.85, y - 0.1, -0.25], side,
-        ...(upper ? [[s * 0.78, y - 0.32, 0.5], [s * 0.14, y - 0.38, 0.6]] : [[s * 0.75, y - 0.4, 0.45], [s * 0.36, y - 0.56, 0.52]])];
-      add(pts, 0.004, 0.55, 380);
-      add([side, [s * 1.07, y - 0.27, 0.16], [s * 1.1, y - 0.33, 0.22]], 0.0025, 0.9, 350);           // lateral cutaneous branch
-      const fr = pts[pts.length - 1];
-      add([fr, [fr[0] - s * 0.04, fr[1] - 0.03, fr[2] + 0.05]], 0.0025, 0.9, 350);                    // anterior cutaneous branch
-      if (k % 3 === 0) sensors.push({ pts: pts.slice().reverse(), level: 'T' + k });
-    }
-
-    // lumbar plexus (L1–L4): belly-wall nerves, then the femoral and obturator nerves into the leg
-    add([ex('L1', s), [s * 0.5, -2.6, -0.42], [s * 0.78, -2.75, -0.02], [s * 0.4, -3.05, 0.45]], 0.004, 0.6, 400);
-    const psoas = [s * 0.25, -3.05, -0.45];
-    for (const n of ['L2', 'L3', 'L4']) add([ex(n, s), [s * 0.17, (ex(n, s)[1] + psoas[1]) / 2, -0.52], psoas], 0.005, 0.3, 650);
-    const femoral = add([psoas, [s * 0.36, -3.3, -0.2], [s * 0.42, -3.6, 0.04], [s * 0.43, -4.1, 0.06], [s * 0.42, -4.5, 0.03]], 0.008, 0.3, 550);
-    for (let b = 0; b < 4; b++) add([femoral[2], [s * (0.36 + b * 0.05), -3.85 - b * 0.08, 0.1], [s * (0.34 + b * 0.06), -4.2 - b * 0.1, 0.12]], 0.003, 0.85, 350);
-    add([psoas, [s * 0.22, -3.4, -0.22], [s * 0.26, -3.8, -0.12]], 0.005, 0.5, 450); // obturator
-    sensors.push({ pts: femoral.slice().reverse().concat([ex('L3', s)]), level: 'L3' });
-
-    // sacral plexus (L4–S3): merges into the sciatic nerve, the thickest in the body, down the back of the leg
-    const sac = [s * 0.22, -3.3, -0.64];
-    for (const n of ['L4', 'L5', 'S1', 'S2', 'S3']) add([ex(n, s), [s * 0.14, (ex(n, s)[1] + sac[1]) / 2, -0.66], sac], 0.006, 0.25, 650);
-    const sciatic = add([sac, [s * 0.36, -3.5, -0.6], [s * 0.42, -4.0, -0.5], [s * 0.42, -4.6, -0.42]], 0.013, 0.2, 700);
-    add([sciatic[3], [s * 0.4, -5.0, -0.45], [s * 0.38, -5.5, -0.48]], 0.008, 0.35, 500); // tibial
-    add([sciatic[3], [s * 0.5, -4.9, -0.36], [s * 0.54, -5.4, -0.25]], 0.007, 0.35, 500); // common fibular
-    sensors.push({ pts: sciatic.slice().reverse().concat([ex('S1', s)]), level: 'S1' });
-    add([ex('S4', s), [s * 0.08, -3.32, -0.6], [s * 0.04, -3.45, -0.5]], 0.003, 0.7, 400); // pudendal
 
     // sympathetic trunk: a beaded chain beside the spine, joined to each spinal nerve
     const chain = LEVELS.filter(L => L.y > -3.2).map(L => [s * 0.11, L.y - 0.01, spineZ(L.y) + 0.1]);
