@@ -16,6 +16,7 @@ See your vault as a living brain. Every note is a glowing neuron floating inside
 - **Daydreaming** – leave the brain alone for 20 seconds and it starts daydreaming: random notes from your vault light up and drift past as passing thoughts. Move the mouse or open a note and it wakes up.
 - **Quick capture** – press **+ Thought** (or **N** in the brain) and type an idea. It becomes a new note, born as a gold neuron next to the note you had selected and any [[links]] you typed. Enter saves it, Ctrl+Enter saves and opens it.
 - **Delete** – click any neuron and press **Delete** twice to move that note to Obsidian's trash. Its neuron disappears straight away.
+- **Hands** – client sites live in the hands. Any note in a `Clients` folder, or tagged `#client`, leaves the brain and sits as a gold neuron on a fingertip or in a palm. Live sites shine, drafts pulse and test sites stay dim (set `status: live`, `draft` or `test` in the note's properties, or use those tags). Arms with their bones and the brachial plexus carry commands from the guides a site was built from down to it. Click a site to see what it was built from.
 - **Glass brain** – a holographic brain shell (hemispheres, folds, cerebellum and brain stem) that glows brightest along its edges, with your notes floating inside.
 - **Thought cascades** – every so often a neuron fires and the signal ripples outward through its neighbours, lighting them up as it goes.
 - **Shockwave on click** – choosing a neuron sends a wave of light across the brain and a burst of sparks along its synapses.

@@ -11,6 +11,7 @@ import { sampleHeart, insideChambers, AORTA_ROOT, AORTA_UP, AORTA_ARCH, CAROTIDS
 import { nervousSystem, vertebrae, sp } from './nerves.js';
 import { EYES, CHIASM, visualPath, KIDNEYS, SPLEEN, AORTA_LOW, IVC_LOW, kidneyField, spleenField, sampleField, sampleEye } from './organs.js';
 import { LUNG_C, HILUM, TRACHEA, oneLung, sampleLung, bronchi, insideLung } from './lungs.js';
+import { handToWorld, sampleHand, armNerves, armSensor, armBones, armRoute, clientSpots, spotRoute } from './hands.js';
 
 const SHELL_COLOR = new THREE.Color(0.55, 0.68, 1.0);
 const EDGE_BLUE = [0.44, 0.56, 0.85]; // the original synapse colour
@@ -39,6 +40,16 @@ const NERVE_SPEED = 2.2;   // world units per second for sensations and movement
 const BLOOD_SLOTS = 220, BLOOD_TRAIL = 2; // red blood cells flowing along the links of the note you're on
 const DREAM_IDLE = 20;     // seconds without touching the brain before it starts daydreaming
 const DREAM_LABELS = 4;    // thoughts shown at once while daydreaming
+// client sites live in the hands: notes in a Clients folder, or tagged #client
+const CLIENT_DIR = /(^|\/)(\d+\s*)?(clients?|customers?)\//i, CLIENT_TAGS = new Set(['client', 'customer']);
+const STATUS_RANK = { live: 0, draft: 1, test: 2 };
+function clientStatus(fm, tags) {
+  const words = [String(fm?.status ?? ''), ...tags].join(' ').toLowerCase();
+  if (/\b(live|launched|published|shipped|done)\b/.test(words)) return 'live';
+  if (/\b(test|demo|sample|prototype|mockup)\b/.test(words)) return 'test';
+  return 'draft';
+}
+const HAND_PALM = [-1, 1].map(s => handToWorld(s, [0, -0.12, 0])), HAND_LBL = handToWorld(1, [-0.02, -0.52, 0]);
 // where blood from each lung enters the heart (pulmonary veins), and the left atrium it fills
 const PULM_VEIN = [[-0.12, 0.56, -0.85], [0.95, 0.6, -0.7]], LEFT_ATRIUM = [0.36, 0.55, -0.38];
 // a real cardiac cycle: the atria kick first, then the ventricles squeeze (systole) and relax
@@ -270,6 +281,7 @@ class NeuronBrainView extends ItemView {
     this.buildLungs();
     this.buildNerves();
     this.buildOrgans();
+    this.buildHands();
     this.buildBlood();
     this.buildDust();
     this.vessels = new THREE.Group(); scene.add(this.vessels);
@@ -674,7 +686,8 @@ class NeuronBrainView extends ItemView {
     }
     const ul = this.app.metadataCache.unresolvedLinks || {};
     const tags = files.map(f => { const c = this.app.metadataCache.getFileCache(f); return c ? (getAllTags(c) || []) : []; });
-    return { tags, broken: files.map(f => Object.keys(ul[f.path] || {})), sizes: files.map(f => f.stat?.size ?? 1),
+    const fm = files.map(f => this.app.metadataCache.getFileCache(f)?.frontmatter || null);
+    return { tags, fm, broken: files.map(f => Object.keys(ul[f.path] || {})), sizes: files.map(f => f.stat?.size ?? 1),
       paths: files.map(f => f.path), names: files.map(f => f.basename), mtimes: files.map(f => f.stat?.mtime || 0), edges: [...set].map(v => [Math.floor(v / 1e6), v % 1e6]) };
   }
 
@@ -693,8 +706,11 @@ class NeuronBrainView extends ItemView {
       const { pos, csize } = layout(n, adj, cl);
       // core functions: the vault's main hub notes (the super-connected ones, topped up with
       // the most-linked notes) leave the brain and live in the heart
+      // client sites leave the brain and live in the hands
+      const isClient = new Uint8Array(n);
+      data.paths.forEach((p, i) => { if (CLIENT_DIR.test(p) || data.tags[i].some(t => CLIENT_TAGS.has(t.replace(/^#/, '').toLowerCase()))) isClient[i] = 1; });
       const byDeg = deg.map((_, i) => i).sort((a, b) => deg[b] - deg[a]), cores = [];
-      for (const i of byDeg) { if (cores.length >= 9 || deg[i] < 8) break; if (deg[i] > cl.cap || cores.length < 7) cores.push(i); }
+      for (const i of byDeg) { if (isClient[i]) continue; if (cores.length >= 9 || deg[i] < 8) break; if (deg[i] > cl.cap || cores.length < 7) cores.push(i); }
       const isCore = new Uint8Array(n); cores.forEach(i => isCore[i] = 1);
       cores.forEach((i, k) => {
         const K = cores.length, ang = k / K * Math.PI * 2 + 0.4, r = K === 1 ? 0 : 0.3;
@@ -702,17 +718,22 @@ class NeuronBrainView extends ItemView {
       });
       // lungs: orphan notes (no links at all) breathe out there; fresh notes get oxygen breathed in
       const isOrphan = new Uint8Array(n), orphans = [];
-      for (let i = 0; i < n; i++) if (deg[i] === 0 && !isCore[i]) { isOrphan[i] = 1; orphans.push(i); insideLung(rand).forEach((v, k) => pos[i * 3 + k] = v); }
-      const recent = byDeg.filter(i => !isCore[i] && !isOrphan[i]).sort((a, b) => data.mtimes[b] - data.mtimes[a]);
+      for (let i = 0; i < n; i++) if (deg[i] === 0 && !isCore[i] && !isClient[i]) { isOrphan[i] = 1; orphans.push(i); insideLung(rand).forEach((v, k) => pos[i * 3 + k] = v); }
+      const recent = byDeg.filter(i => !isCore[i] && !isOrphan[i] && !isClient[i]).sort((a, b) => data.mtimes[b] - data.mtimes[a]);
       const cutoff = Date.now() - FRESH_DAYS * 864e5;
       let fresh = recent.filter(i => data.mtimes[i] >= cutoff).slice(0, 24);
       if (fresh.length < 6) fresh = recent.slice(0, 8);
       const isFresh = new Uint8Array(n); fresh.forEach(i => isFresh[i] = 1);
       const hubOf = new Array(cl.count).fill(-1);
-      for (let i = 0; i < n; i++) { if (isCore[i] || isOrphan[i]) continue; const c = cl.of[i]; if (hubOf[c] < 0 || deg[i] > deg[hubOf[c]]) hubOf[c] = i; }
+      for (let i = 0; i < n; i++) { if (isCore[i] || isOrphan[i] || isClient[i]) continue; const c = cl.of[i]; if (hubOf[c] < 0 || deg[i] > deg[hubOf[c]]) hubOf[c] = i; }
       const isHub = new Uint8Array(n); hubOf.forEach(h => h >= 0 && (isHub[h] = 1)); cores.forEach(i => isHub[i] = 1);
       const coreOf = adj.map(list => list.filter(j => isCore[j]));
-      const G = this.G = { coreOf, n, names: data.names, paths: data.paths, edges: data.edges, adj, pos, deg, cl, hubOf, isHub, csize, cores, isCore, orphans, isOrphan, fresh, isFresh, mtimes: data.mtimes };
+      const clients = [];
+      for (let i = 0; i < n; i++) if (isClient[i]) clients.push({ i, status: clientStatus(data.fm[i], data.tags[i]) });
+      clients.sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || data.mtimes[b.i] - data.mtimes[a.i]);
+      clientSpots(clients.length, rand).forEach((sp, k) => { clients[k].spot = sp; pos.set(sp.p, clients[k].i * 3); });
+      const G = this.G = { coreOf, n, names: data.names, paths: data.paths, edges: data.edges, adj, pos, deg, cl, hubOf, isHub, csize, cores, isCore, orphans, isOrphan, fresh, isFresh, mtimes: data.mtimes, isClient, clients };
+      G.clientOf = new Map(clients.map(c => [c.i, c]));
       G.pathIdx = new Map(data.paths.map((p, k) => [p, k]));
       // kidneys filter by tag; the spleen looks after notes with broken links or nothing in them
       const tagMap = new Map();
@@ -736,11 +757,12 @@ class NeuronBrainView extends ItemView {
         if (isCore[i]) { size[i] = 20; tint.set([1.0, 0.72, 0.74], i * 3); }
         else if (isOrphan[i]) { size[i] = 2.6; tint.set([0.62, 0.62, 0.8], i * 3); }
         else if (isFresh[i]) tint.set([0.8, 0.97, 1.0], i * 3);
+        if (isClient[i]) { const st = G.clientOf.get(i).status; size[i] = st === 'live' ? 12 : st === 'draft' ? 10 : 8; tint.set([1.0, 0.84, 0.5], i * 3); hub[i] = 1; }
       }
       G.tint = tint;
       // "big" neurons (cluster cores and the most-linked notes) never flash from random cascades
       const degCut = deg.slice().sort((x, y) => y - x)[Math.floor(n * 0.03)] || Infinity;
-      G.big = Uint8Array.from({ length: n }, (_, i) => isHub[i] || deg[i] >= degCut ? 1 : 0);
+      G.big = Uint8Array.from({ length: n }, (_, i) => isHub[i] || isClient[i] || deg[i] >= degCut ? 1 : 0);
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       geo.setAttribute('size', new THREE.BufferAttribute(size, 1));
       geo.setAttribute('alpha', new THREE.BufferAttribute(alpha, 1));
@@ -760,7 +782,7 @@ class NeuronBrainView extends ItemView {
       // Big vaults draw a steady sample of links so each line stays distinct instead of
       // blurring into haze; every link of a neuron still appears when you click it.
       // (core notes reach the brain through the heart's arteries instead)
-      const light = i => deg[i] <= cl.cap && !isCore[i];
+      const light = i => deg[i] <= cl.cap && !isCore[i] && !isClient[i];
       const lite = data.edges.filter(([a, b]) => light(a) && light(b));
       const keep = Math.min(1, 4000 / (lite.length || 1));
       const shown = G.shown = keep >= 1 ? lite : lite.filter(([a, b]) => (Math.abs(Math.sin(a * 91.17 + b * 47.53) * 24634.6345) % 1) < keep);
@@ -811,12 +833,13 @@ class NeuronBrainView extends ItemView {
       const top = hubOf.map((h, c) => ({ h, c })).filter(o => o.h >= 0 && csize[o.c] >= 4).sort((a, b) => csize[b.c] - csize[a.c]).slice(0, 14);
       this.labels = [
         ...cores.map(i => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl nv-core', text: G.names[i] }), i })),
-        ...top.map(({ h }) => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl', text: G.names[h] }), i: h }))];
+        ...top.map(({ h }) => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl', text: G.names[h] }), i: h })),
+        ...clients.slice(0, 12).map(c => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl nv-client', text: G.names[c.i] }), i: c.i }))];
       this.buildVessels(G);
       this.buildOxygen(G);
       this.resetOrgans(G);
 
-      this.stats.setText(`${this.app.vault.getName()} · ${n} notes · ${data.edges.length} synapses · ${cl.count} clusters · ${cores.length} core functions · ${fresh.length} fresh · ${orphans.length} unlinked · ${G.problems.length} need care`);
+      this.stats.setText(`${this.app.vault.getName()} · ${n} notes · ${data.edges.length} synapses · ${cl.count} clusters · ${cores.length} core functions · ${fresh.length} fresh · ${orphans.length} unlinked · ${G.problems.length} need care · ${clients.length} client site${clients.length === 1 ? '' : 's'}`);
       this.datalist.empty(); G.names.slice().sort().forEach(s => this.datalist.createEl('option', { value: s }));
       this.closePanel();
       this.introT0 = this.clock.elapsedTime; // replay the grow-in
@@ -950,12 +973,40 @@ class NeuronBrainView extends ItemView {
     this.blood.slots.forEach(c => c.alive = false);
     for (const b of this.born || []) { this.brain.remove(b.pts, b.lines); b.pts.geometry.dispose(); b.lines.geometry.dispose(); b.lines.material.dispose(); }
     this.born = []; G.gone = new Set();
-    this.organLbl = { eye: mk(''), kidney: mk(G.tags.length ? '' : 'no tags yet'), spleen: mk(G.problems.length ? `${G.problems.length} need care` : 'all healthy') };
+    this.organLbl = { eye: mk(''), kidney: mk(G.tags.length ? '' : 'no tags yet'), spleen: mk(G.problems.length ? `${G.problems.length} need care` : 'all healthy'),
+      hands: mk(G.clients.length ? `${G.clients.length} client site${G.clients.length > 1 ? 's' : ''}` : 'no client sites yet') };
     this.refreshOpen();
     // the note you're on, or else the last one you had open
     const recent = [this.app.workspace.getActiveFile()?.path, ...(this.app.workspace.getLastOpenFiles?.() || [])];
     const f = recent.find(p => p && G.pathIdx.has(p));
     if (f) this.look(f, true);
+  }
+
+  // ---------- arms and hands: client sites ----------
+  buildHands() {
+    seed = 4242;
+    // the hands: a faint glowing skin with creases at the joints and across the palm
+    this.handMats = [-1, 1].map(s => { const pts = this.organPoints(sampleHand(s, 4200, rand), 0.95); this.scene.add(pts); return pts.material; });
+    this.handGlow = [0, 0];
+    // the brachial plexus and the nerves of each arm, down to every fingertip
+    this.tubeCloud([-1, 1].flatMap(s => armNerves(s).nerves), this.nerveMat);
+    // the arm and hand bones
+    const bp = armBones(rand), bg = new THREE.BufferGeometry();
+    bg.setAttribute('position', new THREE.BufferAttribute(bp, 3)); bg.setAttribute('rnd', new THREE.BufferAttribute(new Float32Array(bp.length / 3).map(() => rand()), 1));
+    const bones = new THREE.Points(bg, this.boneMat); bones.frustumCulled = false; this.scene.add(bones);
+    // touch: feelings from the fingertips travel up the arm into the brain
+    for (const s of [-1, 1]) for (const k of [0, 3, 4]) this.sensors.push(armSensor(s, k).map(p => new THREE.Vector3(...p)));
+    this.nextHand = 4; this.handIdx = 0;
+  }
+  // the brain sends a command from one of the notes a site was built from, down the cord and the arm to the site
+  handSignal(i) {
+    const G = this.G, c = G?.clientOf.get(i); if (!c || !this.nerve || G.gone.has(i)) return;
+    const from = G.adj[i].filter(j => !G.isCore[j] && !G.isOrphan[j] && !G.isClient[j]);
+    const src = from.length ? from[(rand() * from.length) | 0] : this.randomHub(); if (src < 0) return;
+    G.flash[src] = Math.max(G.flash[src], 1.1);
+    const a = new THREE.Vector3().fromArray(G.pos, src * 3), mid = a.clone().lerp(new THREE.Vector3(0, -0.5, -0.38), 0.5); mid.y += 0.1;
+    const path = this.curve([a, mid, ...armRoute(c.spot.s), ...spotRoute(c.spot)]);
+    this.signal(path, this.pathLen(path) / NERVE_SPEED, () => { G.flash[i] = Math.max(G.flash[i], 1.8); this.handGlow[c.spot.s < 0 ? 0 : 1] = 1; });
   }
 
   // ---------- quick capture ----------
@@ -1170,7 +1221,7 @@ class NeuronBrainView extends ItemView {
   look(path, quiet) {
     const G = this.G; if (!G) return; const i = G.pathIdx.get(path); if (i === undefined) return;
     this.seen = i; this.organLbl?.eye.setText(`looking at · ${G.names[i]}`); this.refreshOpen();
-    if (!quiet) { this.beam(); this.bloodRush(i); }
+    if (!quiet) { this.beam(); this.bloodRush(i); if (G.isClient[i]) this.handSignal(i); }
   }
   beam() {
     const G = this.G, i = this.seen; if (!G || i === undefined || !this.beams) return;
@@ -1219,7 +1270,7 @@ class NeuronBrainView extends ItemView {
 
   organAt(e) {
     const r = this.renderer.domElement.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
-    const spots = [...EYES.map(c => ['eye', c]), ...KIDNEYS.map(c => ['kidney', c]), ['spleen', SPLEEN]];
+    const spots = [...EYES.map(c => ['eye', c]), ...KIDNEYS.map(c => ['kidney', c]), ['spleen', SPLEEN], ...HAND_PALM.map(c => ['hand', c])];
     let best = null, bd = 30 * 30;
     for (const [name, c] of spots) {
       this.v3.set(...c).project(this.camera); if (this.v3.z > 1) continue;
@@ -1228,19 +1279,26 @@ class NeuronBrainView extends ItemView {
     }
     return best;
   }
-  pickOrgan(e) { return this.G ? this.organAt(e) : null; }
+  pickOrgan(e) {
+    const org = this.G ? this.organAt(e) : null;
+    // a click on a client site in the palm picks the site, not the hand
+    if (org === 'hand') { const i = this.pick(e); if (i >= 0 && this.G.isClient[i]) return null; }
+    return org;
+  }
   clickOrgan(org) {
     const G = this.G;
     if (org === 'eye') { if (this.seen !== undefined) this.openNote(this.seen); }
     else if (org === 'kidney') { if (G.tags.length) this.filterTag(this.tagLock ? this.tagIdx + 1 : Math.max(0, this.tagIdx), true); }
     else if (org === 'spleen') { if (G.problems.length) this.select(G.problems[(this.spleenIdx++) % Math.min(40, G.problems.length)]); }
+    else if (org === 'hand') { if (G.clients.length) this.select(G.clients[(this.handIdx++) % G.clients.length].i); }
   }
   hoverOrgan(e) {
-    const org = this.G ? this.organAt(e) : null, canvas = this.renderer.domElement;
+    const org = this.pickOrgan(e), canvas = this.renderer.domElement;
     if (!org) return false;
     const G = this.G, r = this.wrap.getBoundingClientRect();
     const text = org === 'eye' ? ['Eyes', this.seen !== undefined ? `looking at ${G.names[this.seen]} · click to open it` : 'open a note and the eyes will look at it']
       : org === 'kidney' ? ['Kidneys', G.tags.length ? `filtering ${G.tags.length} tags · click to lock onto one` : 'no tags in this vault yet']
+      : org === 'hand' ? ['Hands', G.clients.length ? `${G.clients.length} client site${G.clients.length > 1 ? 's' : ''} · ${['live', 'draft', 'test'].map(st => `${G.clients.filter(c => c.status === st).length} ${st}`).join(', ')} · click to visit one` : 'no client sites yet · tag a note #client or put it in a Clients folder']
       : ['Spleen', G.problems.length ? `${G.problems.length} notes need care (broken links or empty) · click to visit one` : 'every note is healthy'];
     this.tip.empty(); this.tip.setText(text[0]); this.tip.createEl('small', { text: text[1] });
     this.tip.setCssProps({ '--nv-x': `${e.clientX - r.left + 14}px`, '--nv-y': `${e.clientY - r.top + 10}px` }); this.tip.show();
@@ -1250,6 +1308,7 @@ class NeuronBrainView extends ItemView {
   describe(i) {
     const G = this.G, days = Math.max(0, Math.round((Date.now() - G.mtimes[i]) / 864e5));
     const care = G.broken[i].length ? ` · ${G.broken[i].length} broken link${G.broken[i].length > 1 ? 's' : ''}, immune cells on it` : G.empty[i] ? ' · empty note, immune cells on it' : '';
+    if (G.isClient[i]) return `client site · ${G.clientOf.get(i).status} · built from ${G.deg[i]} note${G.deg[i] === 1 ? '' : 's'}` + care;
     if (G.isOrphan[i]) return 'no links yet · breathing out in the lungs' + care;
     const tag = G.isCore[i] ? ' · core function' : G.isFresh[i] ? ` · fresh air, edited ${days === 0 ? 'today' : days + 'd ago'}` : G.isHub[i] ? ' · cluster core' : '';
     return `${G.deg[i]} synapses${tag}${care}`;
@@ -1272,6 +1331,7 @@ class NeuronBrainView extends ItemView {
     // shockwave of light from the chosen neuron, and a burst of thought along its synapses
     this.fxU.rO.value.fromArray(G.pos, i * 3); this.rippleT0 = this.clock.elapsedTime;
     G.flash[i] = 1.5; G.adj[i].slice(0, 24).forEach(j => this.spawnSpark(i, j, 2)); this.bloodRush(i);
+    if (G.isClient[i]) { this.handSignal(i); this.handSignal(i); }
     const p = new THREE.Vector3().fromArray(G.pos, i * 3), dir = this.camera.position.clone().sub(this.controls.target).normalize();
     this.camTarget = { target: p, pos: p.clone().add(dir.multiplyScalar(0.9)) }; this.controls.autoRotate = false;
 
@@ -1279,7 +1339,9 @@ class NeuronBrainView extends ItemView {
     panel.createSpan({ cls: 'nv-x', text: '✕' }).onclick = () => this.release();
     panel.createEl('h2', { text: G.names[i] });
     const hub = G.hubOf[G.cl.of[i]];
-    panel.createDiv({ cls: 'nv-meta', text: G.isCore[i]
+    panel.createDiv({ cls: 'nv-meta', text: G.isClient[i]
+      ? `${G.paths[i]} · client site · ${G.clientOf.get(i).status} · held in the ${G.clientOf.get(i).spot.s < 0 ? 'right' : 'left'} hand`
+      : G.isCore[i]
       ? `${G.paths[i]} · ${G.deg[i]} connections · core function, pumped from the heart`
       : G.isOrphan[i] ? `${G.paths[i]} · no links yet, so it sits in the lungs. Link it to bring it into the brain.`
       : `${G.paths[i]} · ${G.deg[i]} connections · cluster "${G.names[hub] ?? '—'}" (${G.csize[G.cl.of[i]]})` });
@@ -1287,7 +1349,7 @@ class NeuronBrainView extends ItemView {
     row.createEl('button', { cls: 'nv-open', text: 'Open note' }).onclick = () => this.openNote(i);
     this.deleteButton(row, G.paths[i]);
     const links = G.adj[i].slice().sort((x, y) => G.deg[y] - G.deg[x]);
-    if (links.length) panel.createDiv({ cls: 'nv-sec', text: 'Synapses' });
+    if (links.length) panel.createDiv({ cls: 'nv-sec', text: G.isClient[i] ? 'Built from' : 'Synapses' });
     links.slice(0, 60).forEach(j => { const l = panel.createEl('a', { text: G.names[j] }); l.title = G.paths[j]; l.onclick = ev => (ev.ctrlKey || ev.metaKey) ? this.openNote(j) : this.select(j); });
     if (links.length > 60) panel.createDiv({ cls: 'nv-meta', text: `+ ${links.length - 60} more` });
     if (G.broken[i].length) {
@@ -1448,6 +1510,15 @@ class NeuronBrainView extends ItemView {
       let any = false; const decay = Math.exp(-dt * 2.6);
       for (let i = 0; i < G.n; i++) if (G.flash[i] > 0.001) { G.flash[i] *= decay; any = true; }
       if (any) this.nodeGeo.attributes.flash.needsUpdate = true;
+      // client sites glow by status: live ones shine, drafts pulse, test sites stay dim
+      for (const c of G.clients) {
+        if (G.gone.has(c.i)) continue;
+        const base = c.status === 'live' ? 0.6 : c.status === 'draft' ? 0.22 + 0.22 * Math.sin(t * 2.2 + c.i) : 0.05;
+        G.flash[c.i] = Math.max(G.flash[c.i], base);
+      }
+      if (G.clients.length) this.nodeGeo.attributes.flash.needsUpdate = true;
+      // now and then the brain works on a site: a command runs down the arm to it
+      if (intro >= 1 && G.clients.length && (this.nextHand -= dt) <= 0) { this.nextHand = 3 + rand() * 4; this.handSignal(G.clients[(rand() * G.clients.length) | 0].i); }
     }
     this.runBlood(dt);
     this.runBorn(t);
@@ -1468,6 +1539,7 @@ class NeuronBrainView extends ItemView {
       this.vesselMat2.uniforms.beat.value = beat;
       this.kidneyGlow *= Math.exp(-dt * 1.5);
       for (const K of this.kidneys) { K.mat.uniforms.t.value = t; K.mat.uniforms.gain.value = 1 + 1.2 * this.kidneyGlow + (this.tagLock ? 0.5 : 0); }
+      this.handMats.forEach((m, k) => { this.handGlow[k] *= Math.exp(-dt * 1.8); m.uniforms.t.value = t; m.uniforms.gain.value = 1.25 + 0.9 * this.handGlow[k]; });
       this.spleen.material.uniforms.t.value = t; this.spleen.material.uniforms.gain.value = 1 + 0.3 * Math.sin(t * 1.3);
       if (G && intro >= 1) {
         if ((this.nextBeam -= dt) <= 0) this.beam();
@@ -1487,7 +1559,7 @@ class NeuronBrainView extends ItemView {
     }
     if (G && this.organLbl) {
       const w = this.wrap.clientWidth, h = this.wrap.clientHeight;
-      const spots = [[this.organLbl.eye, [0, -0.52, 1.1], this.seen !== undefined], [this.organLbl.kidney, [0, -2.9, -0.45], true], [this.organLbl.spleen, [SPLEEN[0] + 0.12, SPLEEN[1] - 0.3, SPLEEN[2]], true]];
+      const spots = [[this.organLbl.eye, [0, -0.52, 1.1], this.seen !== undefined], [this.organLbl.kidney, [0, -2.9, -0.45], true], [this.organLbl.spleen, [SPLEEN[0] + 0.12, SPLEEN[1] - 0.3, SPLEEN[2]], true], [this.organLbl.hands, HAND_LBL, true]];
       for (const [el, p, show] of spots) {
         this.v3.set(...p).project(this.camera);
         el.setCssProps({ '--nv-o': String(show && this.v3.z < 1 ? 0.75 : 0), '--nv-x': `${(this.v3.x * .5 + .5) * w}px`, '--nv-y': `${(-this.v3.y * .5 + .5) * h}px` });
