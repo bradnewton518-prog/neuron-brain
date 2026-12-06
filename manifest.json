@@ -1,7 +1,7 @@
 {
   "id": "neuron-brain",
   "name": "Neuron Brain",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "minAppVersion": "1.5.0",
   "description": "See your notes as glowing neurons inside a 3D brain, clustered by how they link.",
   "author": "bradnewton518-prog",
