@@ -1,4 +1,4 @@
-import { Plugin, ItemView, getAllTags } from 'obsidian';
+import { Plugin, ItemView, Notice, getAllTags } from 'obsidian';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -189,11 +189,23 @@ class NeuronBrainView extends ItemView {
     this.datalist = ctr.createEl('datalist'); this.datalist.id = 'nv-names';
     const refresh = ctr.createEl('button', { text: 'Rewire' }); refresh.title = 'Rebuild from the current notes';
     refresh.onclick = () => this.build();
+    const cap = ctr.createEl('button', { text: '+ Thought' }); cap.title = 'Quick capture: type an idea and a new neuron is born (N)';
+    cap.onclick = () => this.openCapture();
     this.tip = this.wrap.createDiv({ cls: 'nv-tip' });
     this.panel = this.wrap.createDiv({ cls: 'nv-panel' });
     this.labelBox = this.wrap.createDiv({ cls: 'nv-labels' });
+    // quick capture: type a thought and it becomes a new note and a new neuron
+    this.capture = this.wrap.createDiv({ cls: 'nv-capture' });
+    this.capIn = this.capture.createEl('input', { type: 'text', placeholder: 'A new thought…  use [[note name]] to connect it' });
+    this.capHint = this.capture.createDiv({ cls: 'nv-cap-hint' });
+    this.capture.hide();
+    this.capIn.addEventListener('keydown', e => {
+      e.stopPropagation(); this.lastActive = this.clock?.elapsedTime ?? 0;
+      if (e.key === 'Enter') { e.preventDefault(); this.saveThought(this.capIn.value, e.ctrlKey || e.metaKey); }
+      else if (e.key === 'Escape') { e.preventDefault(); this.closeCapture(); }
+    });
     this.tip.hide(); this.panel.hide();
-    this.wrap.createDiv({ cls: 'nv-help', text: 'drag · rotate   scroll · zoom   click · trace synapses   ctrl-click · open note   esc · release' });
+    this.wrap.createDiv({ cls: 'nv-help', text: 'drag · rotate   scroll · zoom   click · trace synapses   ctrl-click · open note   n · new thought   esc · release' });
     this.loading = this.wrap.createDiv({ cls: 'nv-loading', text: 'growing neurons…' });
 
     this.initThree();
@@ -276,11 +288,16 @@ class NeuronBrainView extends ItemView {
     el.addEventListener('pointerdown', e => { wake(); down = [e.clientX, e.clientY]; });
     el.addEventListener('pointerup', e => {
       if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
+      const nb = this.pickBorn(e); if (nb) { this.app.workspace.getLeaf('tab').openFile(nb.file); return; }
       const org = this.pickOrgan(e); if (org) { this.clickOrgan(org); return; }
       const i = this.pick(e); if (i < 0) return;
       if (e.ctrlKey || e.metaKey) this.openNote(i); else this.select(i);
     });
-    this.registerDomEvent(this.wrap, 'keydown', e => { wake(); if (e.key === 'Escape') this.release(); });
+    this.registerDomEvent(this.wrap, 'keydown', e => {
+      wake();
+      if (e.key === 'Escape') this.release();
+      else if ((e.key === 'n' || e.key === 'N') && e.target === this.wrap && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); this.openCapture(); }
+    });
     this.wrap.tabIndex = 0;
 
     this.clock = new THREE.Clock(); this.v3 = new THREE.Vector3();
@@ -928,12 +945,108 @@ class NeuronBrainView extends ItemView {
     const mk = text => this.labelBox.createDiv({ cls: 'nv-lbl nv-organ', text });
     this.dreams = Array.from({ length: DREAM_LABELS }, () => ({ el: this.labelBox.createDiv({ cls: 'nv-lbl nv-dream' }), i: -1, t0: -99 })); this.nextDream = 1; this.dreamOn = 0;
     this.blood.slots.forEach(c => c.alive = false);
+    for (const b of this.born || []) { this.brain.remove(b.pts, b.lines); b.pts.geometry.dispose(); b.lines.geometry.dispose(); b.lines.material.dispose(); }
+    this.born = [];
     this.organLbl = { eye: mk(''), kidney: mk(G.tags.length ? '' : 'no tags yet'), spleen: mk(G.problems.length ? `${G.problems.length} need care` : 'all healthy') };
     this.refreshOpen();
     // the note you're on, or else the last one you had open
     const recent = [this.app.workspace.getActiveFile()?.path, ...(this.app.workspace.getLastOpenFiles?.() || [])];
     const f = recent.find(p => p && G.pathIdx.has(p));
     if (f) this.look(f, true);
+  }
+
+  // ---------- quick capture ----------
+  openCapture() {
+    if (!this.G) return;
+    const from = this.selected >= 0 ? this.G.names[this.selected] : null;
+    this.capHint.setText(`Enter · save${from ? ` (linked to "${from}")` : ''}    Ctrl+Enter · save and open    Esc · cancel`);
+    this.capture.show(); this.capIn.value = ''; this.capIn.focus();
+  }
+  closeCapture() { this.capture.hide(); this.wrap.focus(); }
+  async saveThought(raw, open) {
+    const text = raw.trim(), G = this.G; if (!text || !G) return;
+    const from = this.selected >= 0 ? this.selected : -1;
+    // the note's name is the thought itself, without link brackets or characters file names can't have
+    const clean = text.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m, a, b) => b || a)
+      .replace(/[\\/:*?"<>|#^[\]]/g, '').replace(/\s+/g, ' ').trim();
+    const title = clean.length <= 80 ? clean || 'New thought' : clean.slice(0, 80).replace(/\s+\S*$/, '') + '…';
+    const parent = this.app.fileManager.getNewFileParent('');
+    const dir = !parent || parent.isRoot() ? '' : parent.path + '/';
+    let path = `${dir}${title}.md`, k = 2;
+    while (this.app.vault.getAbstractFileByPath(path)) path = `${dir}${title} ${k++}.md`;
+    let body = text;
+    const src = from >= 0 ? this.app.vault.getAbstractFileByPath(G.paths[from]) : null;
+    if (src) body += `\n\nRelated: [[${this.app.metadataCache.fileToLinktext(src, path)}]]`;
+    let file;
+    try { file = await this.app.vault.create(path, body + '\n'); }
+    catch (err) { new Notice(`Couldn't save that thought: ${err.message}`); return; }
+    this.closeCapture();
+    // the neurons it connects to: the one you had selected and any [[links]] you typed
+    const targets = new Set(src ? [from] : []);
+    for (const m of text.matchAll(/\[\[([^\]|#]+)/g)) {
+      const f = this.app.metadataCache.getFirstLinkpathDest(m[1].trim(), path), i = f ? G.pathIdx.get(f.path) : undefined;
+      if (i !== undefined) targets.add(i);
+    }
+    this.birth(file, [...targets]);
+    new Notice(`New thought saved: ${file.basename}`);
+    if (open) this.app.workspace.getLeaf('tab').openFile(file);
+  }
+  // a new neuron appears with a flash and a shockwave, and grows synapses to the notes it links to
+  birth(file, linked) {
+    const G = this.G, p = new THREE.Vector3(), t = this.clock.elapsedTime;
+    // core notes live in the heart and unlinked ones in the lungs: they flash, but the new neuron grows in the brain
+    const targets = linked.filter(i => !G.isCore[i] && !G.isOrphan[i]);
+    linked.forEach(i => { G.flash[i] = Math.max(G.flash[i], 1.4); });
+    if (targets.length) {
+      for (const i of targets) p.add(this.v3.fromArray(G.pos, i * 3));
+      p.divideScalar(targets.length).add(new THREE.Vector3(gauss(), gauss(), gauss()).multiplyScalar(0.06));
+    } else for (let k = 0; k < 400; k++) { p.set((rand() - 0.5) * 1.8, -0.4 + rand() * 1.1, (rand() - 0.5) * 2); if (insideCore(p.x, p.y, p.z)) break; }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([p.x, p.y, p.z]), 3));
+    g.setAttribute('size', new THREE.BufferAttribute(new Float32Array([0]), 1));
+    g.setAttribute('alpha', new THREE.BufferAttribute(new Float32Array([1]), 1));
+    g.setAttribute('tint', new THREE.BufferAttribute(new Float32Array([1.0, 0.86, 0.55]), 3));
+    g.setAttribute('ph', new THREE.BufferAttribute(new Float32Array([0]), 1));
+    g.setAttribute('hub', new THREE.BufferAttribute(new Float32Array([1]), 1));
+    g.setAttribute('flash', new THREE.BufferAttribute(new Float32Array([2]), 1));
+    const pts = new THREE.Points(g, this.nodeMat); pts.frustumCulled = false; this.brain.add(pts);
+    // new synapses curve out to each linked note
+    const SEG = 12, lp = new Float32Array(Math.max(1, targets.length) * SEG * 6), mid = new THREE.Vector3(), q = new THREE.Vector3();
+    targets.forEach((i, k) => {
+      const b = new THREE.Vector3().fromArray(G.pos, i * 3);
+      mid.copy(p).add(b).multiplyScalar(0.5); mid.multiplyScalar(1.12);
+      const curve = new THREE.QuadraticBezierCurve3(p, mid.clone(), b);
+      for (let s = 0; s < SEG; s++) { curve.getPoint(s / SEG, q); lp.set([q.x, q.y, q.z], (k * SEG + s) * 6); curve.getPoint((s + 1) / SEG, q); lp.set([q.x, q.y, q.z], (k * SEG + s) * 6 + 3); }
+      this.launch(this.beams, this.curve([p.clone(), mid.clone(), b]), 0.9 + 0.2 * k, () => { G.flash[i] = Math.max(G.flash[i], 1.4); });
+    });
+    const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.BufferAttribute(targets.length ? lp : new Float32Array(6), 3));
+    const lines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: 0xffe0a0, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+    this.brain.add(lines);
+    const el = this.labelBox.createDiv({ cls: 'nv-lbl nv-born', text: file.basename });
+    this.born.push({ file, pts, lines, el, p, t0: t, n: targets.length });
+    // a shockwave from the new neuron, and the camera turns to look at it
+    this.fxU.rO.value.copy(p); this.rippleT0 = t;
+    const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+    this.camTarget = { target: p.clone(), pos: p.clone().add(dir.multiplyScalar(1.4)) };
+  }
+  runBorn(t) {
+    if (!this.born?.length) return;
+    const w = this.wrap.clientWidth, h = this.wrap.clientHeight;
+    for (const b of this.born) {
+      const age = t - b.t0, grow = Math.min(1, age / 0.7), pop = grow < 1 ? 1 - Math.pow(1 - grow, 3) * Math.cos(grow * 9) : 1;
+      b.pts.geometry.attributes.size.array[0] = 13 * pop;
+      b.pts.geometry.attributes.flash.array[0] = 0.35 + 2 * Math.exp(-age * 1.2);
+      b.pts.geometry.attributes.size.needsUpdate = b.pts.geometry.attributes.flash.needsUpdate = true;
+      b.lines.material.opacity = Math.min(0.7, Math.max(0, age - 0.3) * 0.8) * (this.selected < 0 ? 1 : 0.4);
+      this.v3.copy(b.p).applyMatrix4(this.brain.matrixWorld).project(this.camera);
+      const env = age < 10 ? Math.min(1, age / 0.6) : 0.55; // bright at first, then a soft label until the next rewire
+      b.el.setCssProps({ '--nv-o': String(this.v3.z < 1 ? env : 0), '--nv-x': `${(this.v3.x * .5 + .5) * w}px`, '--nv-y': `${(-this.v3.y * .5 + .5) * h}px` });
+      b.sx = (this.v3.x * .5 + .5) * w; b.sy = (-this.v3.y * .5 + .5) * h; b.vis = this.v3.z < 1;
+    }
+  }
+  pickBorn(e) {
+    const r = this.wrap.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    return this.born?.find(b => b.vis && Math.hypot(b.sx - x, b.sy - y) < 14);
   }
 
   // ---------- blood and daydreams ----------
@@ -1289,6 +1402,7 @@ class NeuronBrainView extends ItemView {
       if (any) this.nodeGeo.attributes.flash.needsUpdate = true;
     }
     this.runBlood(dt);
+    this.runBorn(t);
     this.daydream(dt, t, intro);
     this.controls.update();
     // eyes follow the viewer with little darting movements, and blink now and then
