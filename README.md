@@ -7,6 +7,7 @@ See your vault as a living brain. Every note is a glowing neuron floating inside
 ## Features
 
 - **Beating heart** – your most-connected notes (home pages, big indexes) are the core functions. They live inside an anatomical heart below the brain, with chambers, aorta, veins and coronary arteries. With every beat the ventricles squeeze and a pulse travels out through the aorta and up a carotid artery to the clusters those notes feed, setting off a burst of thought there.
+- **Breathing lungs** – two lungs with glowing bronchial trees breathe beside the heart. Notes with no links yet sit in the lungs and fade with every breath out, a nudge to link them. Each breath in sends oxygen through the heart and up to your recently edited (fresh) notes, which light up in the brain.
 - **Glass brain** – a holographic brain shell (hemispheres, folds, cerebellum and brain stem) that glows brightest along its edges, with your notes floating inside.
 - **Thought cascades** – every so often a neuron fires and the signal ripples outward through its neighbours, lighting them up as it goes.
 - **Shockwave on click** – choosing a neuron sends a wave of light across the brain and a burst of sparks along its synapses.
