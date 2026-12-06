@@ -6,7 +6,8 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { shellShader, nodeShader, pulseShader, arteryShader, dustShader, FinishShader } from './fx.js';
+import { shellShader, nodeShader, pulseShader, arteryShader, heartShader, dustShader, FinishShader } from './fx.js';
+import { sampleHeart, insideChambers, AORTA_ROOT, AORTA_UP, AORTA_ARCH, CAROTIDS } from './heart.js';
 
 const SHELL_COLOR = new THREE.Color(0.55, 0.68, 1.0);
 const EDGE_BLUE = [0.44, 0.56, 0.85]; // the original synapse colour
@@ -15,17 +16,17 @@ const CASCADE_SLOTS = 180; // sparks reserved for thought cascades
 const FAR = 1e4;          // parks unused sparks out of view
 
 /* ---------- the heart: holds the vault's core notes and pumps them up to the brain ---------- */
-const HEART_COLOR = new THREE.Color(1.0, 0.3, 0.4);
-const HEART_POS = new THREE.Vector3(0.1, -1.72, 0.15), HEART_S = 0.3;
-const HEART_M = new THREE.Matrix4().compose(HEART_POS, new THREE.Quaternion().setFromEuler(new THREE.Euler(0.15, 0, -0.3)), new THREE.Vector3(HEART_S, HEART_S, HEART_S));
-const VIEW_CENTER = new THREE.Vector3(0, -0.55, 0), VIEW_DIST = 3.5;
+const HEART_POS = new THREE.Vector3(0.05, -1.76, 0.15), HEART_S = 0.36;
+const HEART_M = new THREE.Matrix4().compose(HEART_POS, new THREE.Quaternion().setFromEuler(new THREE.Euler(0.12, 0.25, 0)), new THREE.Vector3(HEART_S, HEART_S, HEART_S));
+const VIEW_CENTER = new THREE.Vector3(0, -0.72, 0), VIEW_DIST = 3.8;
 const BEAT_T = 1.05;       // seconds per heartbeat
 const ART_S = 160;         // samples along each artery
 const BLOB_TRAIL = 7, BLOB_SLOTS = 48;
-// classic heart surface; local axes: x across, u up, d depth (<0 inside)
-function heartF(x, u, d) { const a = x * x + 2.25 * d * d + u * u - 1; return a * a * a - x * x * u * u * u - 0.1125 * d * d * u * u * u; }
-const heartBeat = ph => Math.exp(-Math.pow((ph - 0.05) / 0.045, 2)) + 0.55 * Math.exp(-Math.pow((ph - 0.27) / 0.05, 2));
-const heartWorld = (x, u, d) => new THREE.Vector3(x, u, d).applyMatrix4(HEART_M);
+// a real cardiac cycle: the atria kick first, then the ventricles squeeze (systole) and relax
+const atrialKick = ph => Math.exp(-Math.pow((ph - 0.03) / 0.06, 2));
+const systole = ph => ph > 0.1 && ph < 0.48 ? Math.pow(Math.sin(Math.PI * (ph - 0.1) / 0.38), 2) : 0;
+const heartWorld = (x, y, z) => new THREE.Vector3(x, y, z).applyMatrix4(HEART_M);
+const heartAt = p => heartWorld(p[0], p[1], p[2]);
 
 // Synapses bow outward from the brain's centre, with a little sideways wobble
 function curveCtrl(pos, a, b, out) {
@@ -283,42 +284,32 @@ class NeuronBrainView extends ItemView {
   }
 
   buildHeart() {
-    // glowing heart shell, same point style as the brain but blood-red, with faint veins
-    const N = 11000, pos = new Float32Array(N * 3), rnd = new Float32Array(N), nrm = new Float32Array(N * 3), crease = new Float32Array(N);
-    let k = 0, guard = 0; seed = 4242; const e = 0.005;
-    while (k < N && guard++ < 4e6) {
-      const x = (rand() * 2 - 1) * 1.35, u = rand() * 2.5 - 1.15, d = (rand() * 2 - 1) * 0.85;
-      const gx = heartF(x + e, u, d) - heartF(x - e, u, d), gu = heartF(x, u + e, d) - heartF(x, u - e, d), gd = heartF(x, u, d + e) - heartF(x, u, d - e);
-      const gl = Math.hypot(gx, gu, gd) / (2 * e) || 1;
-      if (Math.abs(heartF(x, u, d) / gl) >= 0.02) continue;
-      pos.set([x, u, d], k * 3); rnd[k] = rand();
-      const nl = Math.hypot(gx, gu, gd) || 1; nrm.set([gx / nl, gu / nl, gd / nl], k * 3);
-      crease[k] = 1 - Math.min(1, Math.abs(Math.sin(6 * x + 3 * Math.sin(4 * u)) * Math.sin(5 * u + 2 * Math.sin(5 * d))) / 0.15);
-      k++;
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(pos.subarray(0, k * 3), 3));
-    g.setAttribute('rnd', new THREE.BufferAttribute(rnd.subarray(0, k), 1));
-    g.setAttribute('nrm', new THREE.BufferAttribute(nrm.subarray(0, k * 3), 3));
-    g.setAttribute('crease', new THREE.BufferAttribute(crease.subarray(0, k), 1));
+    // an anatomical heart: chambers, aorta and carotids, pulmonary trunk, venae cavae and coronary arteries
+    seed = 4242;
+    const h = sampleHeart(24000, rand), g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(h.pos, 3));
+    g.setAttribute('rnd', new THREE.BufferAttribute(h.rnd, 1));
+    g.setAttribute('nrm', new THREE.BufferAttribute(h.nrm, 3));
+    g.setAttribute('crease', new THREE.BufferAttribute(h.crease, 1));
+    g.setAttribute('col', new THREE.BufferAttribute(h.col, 3));
+    g.setAttribute('part', new THREE.BufferAttribute(h.part, 1));
     this.heartMat = new THREE.ShaderMaterial({
-      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 1.3 }, color: { value: HEART_COLOR.clone() },
-        uIntro: this.fxU.uIntro, rO: { value: new THREE.Vector3(99, 99, 99) }, rT: { value: 99 } },
-      vertexShader: shellShader.vertex, fragmentShader: shellShader.fragment,
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 1.15 }, uIntro: this.fxU.uIntro, sys: { value: 0 }, atr: { value: 0 }, gain: { value: 1 } },
+      vertexShader: heartShader.vertex, fragmentShader: heartShader.fragment,
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
     });
     this.heart = new THREE.Group(); this.heart.matrixAutoUpdate = false; this.heart.matrix.copy(HEART_M);
     this.heart.add(new THREE.Points(g, this.heartMat)); this.scene.add(this.heart);
-    // a warm haze filling the chambers
-    const M = 3000, ip = new Float32Array(M * 3), ir = new Float32Array(M); let m = 0; guard = 0;
+    // a warm haze of blood inside the chambers
+    const M = 2600, ip = new Float32Array(M * 3), ir = new Float32Array(M); let m = 0, guard = 0;
     while (m < M && guard++ < 1e6) {
-      const x = (rand() * 2 - 1) * 1.3, u = rand() * 2.5 - 1.15, d = (rand() * 2 - 1) * 0.8;
-      if (heartF(x, u, d) < -0.02) { ip.set([x, u, d], m * 3); ir[m++] = rand(); }
+      const x = rand() * 2.4 - 1.2, y = rand() * 2.2 - 1.4, z = rand() * 1.8 - 0.9;
+      if (insideChambers(x, y, z)) { ip.set([x, y, z], m * 3); ir[m++] = rand(); }
     }
     const ig = new THREE.BufferGeometry();
     ig.setAttribute('position', new THREE.BufferAttribute(ip.subarray(0, m * 3), 3)); ig.setAttribute('rnd', new THREE.BufferAttribute(ir.subarray(0, m), 1));
     this.heartHaze = new THREE.ShaderMaterial({
-      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 1.4 }, color: { value: new THREE.Color(1.0, 0.25, 0.35) } },
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 1.3 }, color: { value: new THREE.Color(1.0, 0.2, 0.28) } },
       vertexShader: dustShader.vertex, fragmentShader: dustShader.fragment,
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
     });
@@ -337,7 +328,8 @@ class NeuronBrainView extends ItemView {
         const h = G.hubOf[k], jx = (rand() - 0.5) * 0.12, jz = (rand() - 0.5) * 0.14;
         const stemTop = new THREE.Vector3(jx * 0.7, -0.55, -0.38 + jz * 0.7), tgt = new THREE.Vector3().fromArray(G.pos, h * 3);
         const mid = stemTop.clone().lerp(tgt, 0.5); mid.y += 0.15;
-        const pts = [new THREE.Vector3().fromArray(G.pos, c * 3), heartWorld(0, 1.0, 0), heartWorld(0.05, 1.35, -0.15),
+        // out through the aorta, over the arch and up a carotid artery, like real blood to the brain
+        const pts = [new THREE.Vector3().fromArray(G.pos, c * 3), heartAt(AORTA_ROOT), heartAt(AORTA_UP), heartAt(AORTA_ARCH), heartAt(CAROTIDS[G.arts.length % 3]),
           new THREE.Vector3(jx * 0.5, -1.24, -0.33 + jz * 0.5), new THREE.Vector3(jx, -1.1, -0.38 + jz), stemTop, mid, tgt];
         const sp = new THREE.CatmullRomCurve3(pts, false, 'centripetal').getSpacedPoints(ART_S - 1);
         const s = new Float32Array(ART_S * 3); sp.forEach((p, i) => p.toArray(s, i * 3));
@@ -387,7 +379,7 @@ class NeuronBrainView extends ItemView {
     G.artsOf.forEach((list, ci) => {
       if (!list.length) return;
       const art = list[(B.n + ci) % list.length], p = B.slots.find(q => !q.alive); if (!p) return;
-      p.alive = true; p.x = 0; p.dur = 1.6 + rand() * 0.4; p.art = art;
+      p.alive = true; p.x = -0.1; p.dur = 1.6 + rand() * 0.4; p.art = art; // leaves as the ventricles squeeze
       G.flash[art.core] = Math.max(G.flash[art.core], 0.35);
     });
   }
@@ -450,8 +442,8 @@ class NeuronBrainView extends ItemView {
       for (const i of byDeg) { if (cores.length >= 9 || deg[i] < 8) break; if (deg[i] > cl.cap || cores.length < 7) cores.push(i); }
       const isCore = new Uint8Array(n); cores.forEach(i => isCore[i] = 1);
       cores.forEach((i, k) => {
-        const K = cores.length, ang = k / K * Math.PI * 2 + 0.4, r = K === 1 ? 0 : 0.38;
-        heartWorld(r * Math.cos(ang), 0.1 + r * Math.sin(ang) * 0.9, k % 2 ? 0.12 : -0.12).toArray(pos, i * 3);
+        const K = cores.length, ang = k / K * Math.PI * 2 + 0.4, r = K === 1 ? 0 : 0.3;
+        heartWorld(0.08 + r * Math.cos(ang), -0.15 + r * Math.sin(ang) * 0.9, 0.08 + (k % 2 ? 0.1 : -0.1)).toArray(pos, i * 3);
       });
       const hubOf = new Array(cl.count).fill(-1);
       for (let i = 0; i < n; i++) { if (isCore[i]) continue; const c = cl.of[i]; if (hubOf[c] < 0 || deg[i] > deg[hubOf[c]]) hubOf[c] = i; }
@@ -646,13 +638,11 @@ class NeuronBrainView extends ItemView {
     this.fxU.rT.value = this.rippleT0 === undefined ? 99 : t - this.rippleT0;
     this.brain.scale.setScalar(1 + 0.006 * Math.sin(t * 0.6)); // the brain breathes
     this.dust.rotation.y = -t * 0.01;
-    // the heart beats: lub-dub swell and glow, and each beat pumps the core notes upward
-    const bi = Math.floor(t / BEAT_T), beat = heartBeat((t / BEAT_T) % 1);
+    // the heart beats: atria kick, ventricles squeeze, and each beat pumps the core notes upward
+    const ph = (t / BEAT_T) % 1, bi = Math.floor(t / BEAT_T), beat = systole(ph);
     this.heartMat.uniforms.t.value = t; this.heartHaze.uniforms.t.value = t;
-    this.heartHaze.uniforms.color.value.setRGB(1.0, 0.25, 0.35).multiplyScalar(0.8 + 1.6 * beat);
-    this.heartMat.uniforms.color.value.copy(HEART_COLOR).multiplyScalar(1 + 1.3 * beat);
-    this.heart.matrix.copy(HEART_M).multiply(new THREE.Matrix4().makeScale(1 + 0.07 * beat, 1 + 0.07 * beat, 1 + 0.07 * beat));
-    this.heart.matrixWorldNeedsUpdate = true;
+    this.heartMat.uniforms.sys.value = beat; this.heartMat.uniforms.atr.value = atrialKick(ph);
+    this.heartHaze.uniforms.color.value.setRGB(1.0, 0.2, 0.28).multiplyScalar(0.7 + 1.2 * beat);
     if (this.arteryMat) { this.arteryMat.uniforms.t.value = t; this.arteryMat.uniforms.beat.value = beat; }
     if (bi !== this.lastBeat) { this.lastBeat = bi; if (intro >= 1) this.pump(); }
     if (G && this.blobs) {

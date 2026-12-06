@@ -102,6 +102,33 @@ export const pulseShader = {
     }`
 };
 
+// The anatomical heart: lit muscle with glowing coronary arteries. The atria squeeze first,
+// then the ventricles contract while the aorta swells with the pushed blood.
+export const heartShader = {
+  vertex: `
+    attribute float rnd; attribute vec3 nrm; attribute float crease; attribute vec3 col; attribute float part;
+    uniform float t; uniform float px; uniform float uIntro; uniform float sys; uniform float atr; uniform float gain;
+    varying vec3 vC; varying float vA;
+    void main() {
+      float amp = part < 0.5 ? -0.075 * sys : (part < 1.5 ? -0.06 * atr : (part < 2.5 ? 0.04 * sys : 0.0));
+      vec3 p = position + nrm * amp;
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_Position = projectionMatrix * mv;
+      vec3 n = normalize(normalMatrix * nrm);
+      vec3 v = normalize(-mv.xyz);
+      float rim = pow(1.0 - abs(dot(n, v)), 2.0);
+      float key = max(dot(n, normalize(vec3(0.5, 0.8, 0.5))), 0.0);
+      float intro = smoothstep(0.0, 1.0, uIntro);
+      float glow = 1.0 + (part < 0.5 ? 0.8 * sys : 0.4 * sys) + 0.6 * crease * sys;
+      vA = (0.06 + 0.42 * rim + 0.22 * key + 0.55 * crease) * (0.85 + 0.15 * sin(t * 0.7 + rnd * 30.0)) * intro * gain * glow;
+      vC = col;
+      gl_PointSize = px * (1.0 + 1.4 * rnd) * (1.0 + 0.6 * crease) * (2.4 / -mv.z);
+    }`,
+  fragment: `
+    varying vec3 vC; varying float vA;
+    void main() { ${DOT} gl_FragColor = vec4(vC * a * vA, 1.0); }`
+};
+
 // Arteries from the heart: blood-red near the heart, turning violet as they reach the brain
 export const arteryShader = {
   vertex: `
