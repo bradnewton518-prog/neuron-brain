@@ -25,7 +25,13 @@ const ART_S = 160;         // samples along each artery
 const BLOB_TRAIL = 7, BLOB_SLOTS = 48;
 const BREATH_T = 4.2;      // seconds per breath (about four heartbeats)
 const O2_TRAIL = 6, O2_SLOTS = 24;
-const FRESH_DAYS = 14;     // notes edited this recently count as fresh air
+const FRESH_DAYS = 14;
+const NERVE_TRAIL = 5, NERVE_SLOTS = 40;
+const BEAT_LEAD = 0.45, BREATH_LEAD = 0.6; // seconds a nerve command needs to reach the heart / lungs
+// nerve waypoints: down the brain stem, then each vagus nerve (s = -1 body's right, +1 body's left)
+const STEM_PATH = [[0, -0.5, -0.38], [0, -0.8, -0.38], [0, -1.1, -0.38]];
+const vagusPath = s => [[s * 0.06, -1.18, -0.36], [s * 0.16, -1.34, -0.3], [s * 0.24, -1.52, -0.2]];
+const cardiacEnd = s => [heartAt([s * 0.35, 0.55, 0.25]), heartAt([s * 0.25, -0.2, 0.8])];     // notes edited this recently count as fresh air
 // where blood from each lung enters the heart (pulmonary veins), and the left atrium it fills
 const PULM_VEIN = [[-0.12, 0.56, -0.85], [0.95, 0.6, -0.7]], LEFT_ATRIUM = [0.36, 0.55, -0.38];
 // a real cardiac cycle: the atria kick first, then the ventricles squeeze (systole) and relax
@@ -237,6 +243,7 @@ class NeuronBrainView extends ItemView {
     this.buildShell();
     this.buildHeart();
     this.buildLungs();
+    this.buildNerves();
     this.buildDust();
     this.vessels = new THREE.Group(); scene.add(this.vessels);
 
@@ -399,6 +406,97 @@ class NeuronBrainView extends ItemView {
     this.o2 = { points: pts, slots: Array.from({ length: O2_SLOTS }, () => ({ alive: false, x: 0, dur: 3, path: null })), n: 0 };
   }
 
+  // sample a smooth path through waypoints, evenly spaced by length
+  curve(pts) {
+    const sp = new THREE.CatmullRomCurve3(pts.map(p => p.isVector3 ? p : new THREE.Vector3(...p)), false, 'centripetal').getSpacedPoints(ART_S - 1);
+    const s = new Float32Array(ART_S * 3); sp.forEach((p, k) => p.toArray(s, k * 3)); return { s };
+  }
+
+  buildNerves() {
+    // golden nerves: the spinal cord, both vagus nerves into the heart and lungs, a plexus over the heart,
+    // and nerve pairs wrapping around the chest
+    seed = 909;
+    const P = [], U = [], R = [];
+    const draw = (path, r, u, density = 600) => {
+      const len = (() => { let L = 0; for (let k = 1; k < ART_S; k++) L += Math.hypot(path.s[k * 3] - path.s[k * 3 - 3], path.s[k * 3 + 1] - path.s[k * 3 - 2], path.s[k * 3 + 2] - path.s[k * 3 - 1]); return L; })();
+      const n = Math.max(20, len * density | 0), tmp = [0, 0, 0];
+      for (let q = 0; q < n; q++) { this.sampleArt(path, rand(), tmp, 0); P.push(tmp[0] + gauss() * r, tmp[1] + gauss() * r, tmp[2] + gauss() * r); U.push(u); R.push(rand()); }
+    };
+    draw(this.curve([...STEM_PATH, [0, -1.25, -0.5], [0, -1.6, -0.66], [0, -2.1, -0.7], [0, -2.8, -0.64]]), 0.016, 0, 900); // spinal cord
+    this.nervePaths = { beat: [], breath: [], sense: [] };
+    for (const s of [-1, 1]) {
+      const li = s < 0 ? 0 : 1, vag = vagusPath(s), card = cardiacEnd(s);
+      const toHeart = this.curve([...STEM_PATH, ...vag, ...card]), toLung = this.curve([...STEM_PATH, ...vag, HILUM[li]]);
+      draw(this.curve([STEM_PATH[2], ...vag, ...card]), 0.007, 0.3);
+      draw(this.curve([vag[2], HILUM[li]]), 0.006, 0.4);
+      this.nervePaths.beat.push(toHeart); this.nervePaths.breath.push(toLung);
+      this.nervePaths.sense.push({ from: [...card].reverse().concat(vag.slice().reverse().map(p => new THREE.Vector3(...p))) }, { from: [new THREE.Vector3(...HILUM[li]), ...vag.slice().reverse().map(p => new THREE.Vector3(...p))] });
+      // cardiac plexus: fine filaments spreading over the front of the heart
+      for (let b = 0; b < 5; b++) {
+        const a = card[1], end = heartAt([s * (0.15 + rand() * 0.55), -0.1 - rand() * 0.9, 0.55 + rand() * 0.25]);
+        const midp = a.clone().lerp(end, 0.5).add(new THREE.Vector3((rand() - 0.5) * 0.06, 0, 0.04));
+        draw(this.curve([a, midp, end]), 0.004, 0.7, 500);
+      }
+      // nerves running around the chest from the spinal cord
+      for (let k = 0; k < 7; k++) {
+        const y = -1.45 - k * 0.17;
+        draw(this.curve([[0, y, -0.68], [s * 0.5, y - 0.03, -0.62], [s * 0.98, y - 0.08, -0.2], [s * 1.0, y - 0.12, 0.25]]), 0.005, 1, 350);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P), 3));
+    g.setAttribute('u', new THREE.BufferAttribute(new Float32Array(U), 1)); g.setAttribute('rnd', new THREE.BufferAttribute(new Float32Array(R), 1));
+    this.nerveMat = new THREE.ShaderMaterial({
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 0.9 }, uIntro: this.fxU.uIntro, beat: { value: 0 },
+        colA: { value: new THREE.Color(1.0, 0.86, 0.5) }, colB: { value: new THREE.Color(0.55, 0.4, 0.2) } },
+      vertexShader: arteryShader.vertex, fragmentShader: arteryShader.fragment,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    const nerves = new THREE.Points(g, this.nerveMat); nerves.frustumCulled = false; this.scene.add(nerves);
+    // signals racing along the nerves
+    const bg = new THREE.BufferGeometry(), fade = new Float32Array(NERVE_SLOTS * NERVE_TRAIL), kind = new Float32Array(NERVE_SLOTS * NERVE_TRAIL).fill(1);
+    for (let q = 0; q < NERVE_SLOTS; q++) for (let k = 0; k < NERVE_TRAIL; k++) fade[q * NERVE_TRAIL + k] = 1 - k / NERVE_TRAIL;
+    bg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NERVE_SLOTS * NERVE_TRAIL * 3).fill(FAR), 3));
+    bg.setAttribute('fade', new THREE.BufferAttribute(fade, 1)); bg.setAttribute('kind', new THREE.BufferAttribute(kind, 1));
+    const sm = new THREE.ShaderMaterial({
+      uniforms: { px: { value: this.renderer.getPixelRatio() }, uSize: { value: 0.95 }, color: { value: new THREE.Color(1.0, 0.82, 0.38) }, hot: { value: new THREE.Color(1.0, 0.97, 0.82) } },
+      vertexShader: pulseShader.vertex, fragmentShader: pulseShader.fragment,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
+    });
+    const sig = new THREE.Points(bg, sm); sig.frustumCulled = false; this.scene.add(sig);
+    this.nerve = { points: sig, slots: Array.from({ length: NERVE_SLOTS }, () => ({ alive: false, x: 0, dur: 1, path: null, done: null })), n: 0, nextSense: 2, lastCoreSig: 0 };
+  }
+
+  // send a signal along a nerve path; done() runs when it arrives
+  signal(path, dur, done) {
+    const p = this.nerve?.slots.find(q => !q.alive); if (!p) return;
+    p.alive = true; p.x = 0; p.dur = dur; p.path = path; p.done = done;
+  }
+
+  // a feeling from the heart or lungs travels up the nerves into a cluster of the brain
+  sense() {
+    const G = this.G; if (!G) return;
+    const hubs = G.hubOf.filter(h => h >= 0 && !G.isOrphan[h]); if (!hubs.length) return;
+    const h = hubs[(rand() * hubs.length) | 0], src = this.nervePaths.sense[(rand() * this.nervePaths.sense.length) | 0];
+    const tgt = new THREE.Vector3().fromArray(G.pos, h * 3), top = new THREE.Vector3(...STEM_PATH[0]), mid = top.clone().lerp(tgt, 0.5); mid.y += 0.1;
+    this.signal(this.curve([...src.from, ...STEM_PATH.slice().reverse().map(p => new THREE.Vector3(...p)), mid, tgt]), 1.4, () => this.arrive(h));
+  }
+
+  // a thought reached a note that links to a core note: the brain signals the heart, and the heart pumps it back up
+  signalCore(i, core) {
+    const G = this.G, ci = G.cores.indexOf(core); if (ci < 0) return;
+    const s = G.pos[core * 3] < HEART_POS.x ? -1 : 1, src = new THREE.Vector3().fromArray(G.pos, i * 3), top = new THREE.Vector3(...STEM_PATH[0]);
+    const mid = src.clone().lerp(top, 0.5); mid.y += 0.1;
+    const path = this.curve([src, mid, ...STEM_PATH, ...vagusPath(s), cardiacEnd(s)[0], new THREE.Vector3().fromArray(G.pos, core * 3)]);
+    this.signal(path, 1.3, () => { G.flash[core] = Math.max(G.flash[core], 0.7); this.pumpCore(ci); });
+  }
+
+  pumpCore(ci) {
+    const G = this.G, B = this.blobs, list = G?.artsOf?.[ci]; if (!B || !list?.length) return;
+    const p = B.slots.find(q => !q.alive); if (!p) return;
+    p.alive = true; p.x = 0; p.dur = 1.6 + rand() * 0.4; p.art = list[(rand() * list.length) | 0];
+  }
+
   // a breath in: oxygen sets off from the lungs toward a couple of fresh notes
   inhale() {
     const G = this.G, O = this.o2; if (!G || !O) return;
@@ -555,7 +653,8 @@ class NeuronBrainView extends ItemView {
       const hubOf = new Array(cl.count).fill(-1);
       for (let i = 0; i < n; i++) { if (isCore[i] || isOrphan[i]) continue; const c = cl.of[i]; if (hubOf[c] < 0 || deg[i] > deg[hubOf[c]]) hubOf[c] = i; }
       const isHub = new Uint8Array(n); hubOf.forEach(h => h >= 0 && (isHub[h] = 1)); cores.forEach(i => isHub[i] = 1);
-      const G = this.G = { n, names: data.names, paths: data.paths, edges: data.edges, adj, pos, deg, cl, hubOf, isHub, csize, cores, isCore, orphans, isOrphan, fresh, isFresh, mtimes: data.mtimes };
+      const coreOf = adj.map(list => list.filter(j => isCore[j]));
+      const G = this.G = { coreOf, n, names: data.names, paths: data.paths, edges: data.edges, adj, pos, deg, cl, hubOf, isHub, csize, cores, isCore, orphans, isOrphan, fresh, isFresh, mtimes: data.mtimes };
 
       // neurons
       const geo = this.nodeGeo = new THREE.BufferGeometry();
@@ -773,6 +872,27 @@ class NeuronBrainView extends ItemView {
     this.bronchMat.uniforms.t.value = t; this.bronchMat.uniforms.beat.value = breath;
     const hb = Math.floor(t / BREATH_T * 2);
     if (hb !== this.lastHalfBreath) { this.lastHalfBreath = hb; if (hb % 2 === 0 && intro >= 1) this.inhale(); }
+    // the nervous system: the brain fires each heartbeat and each breath, and the body reports back
+    if (this.nerve) {
+      const N = this.nerve;
+      this.nerveMat.uniforms.t.value = t;
+      const bc = Math.floor((t + BEAT_LEAD) / BEAT_T), rc = Math.floor((t + BREATH_LEAD) / BREATH_T);
+      if (bc !== N.lastBeatCmd) { N.lastBeatCmd = bc; if (intro >= 0.6) this.signal(this.nervePaths.beat[bc % 2], BEAT_LEAD); }
+      if (rc !== N.lastBreathCmd) { N.lastBreathCmd = rc; if (intro >= 0.6) this.nervePaths.breath.forEach(p => this.signal(p, BREATH_LEAD)); }
+      if (intro >= 1 && (N.nextSense -= dt) <= 0) { N.nextSense = 1.8 + rand() * 2.2; this.sense(); }
+      const arr = N.points.geometry.attributes.position.array;
+      N.slots.forEach((p, q) => {
+        const o = q * NERVE_TRAIL * 3;
+        if (p.alive) { p.x += dt / p.dur; if (p.x >= 1) { p.alive = false; p.done?.(); } }
+        if (!p.alive) { for (let k = 0; k < NERVE_TRAIL * 3; k++) arr[o + k] = FAR; return; }
+        for (let k = 0; k < NERVE_TRAIL; k++) {
+          const x = p.x - k * 0.01;
+          if (x < 0) { arr[o + k * 3] = arr[o + k * 3 + 1] = arr[o + k * 3 + 2] = FAR; continue; }
+          this.sampleArt(p.path, x, arr, o + k * 3);
+        }
+      });
+      N.points.geometry.attributes.position.needsUpdate = true;
+    }
     if (G && G.orphans.length && this.selected < 0) {
       const a = this.nodeGeo.attributes.alpha, v = (0.25 + 0.6 * breath) * intro;
       for (const i of G.orphans) a.array[i] = v; a.needsUpdate = true;
@@ -834,6 +954,9 @@ class NeuronBrainView extends ItemView {
             else if (G.shown.length) { p.e = (rand() * G.shown.length) | 0; [p.a, p.b] = G.shown[p.e]; p.c[0] = G.ctrl[p.e * 3]; p.c[1] = G.ctrl[p.e * 3 + 1]; p.c[2] = G.ctrl[p.e * 3 + 2]; }
           } else { // cascade spark arrived: light the neuron and maybe keep the thought going
             p.alive = false; if (!G.big[p.b]) G.flash[p.b] = Math.max(G.flash[p.b], 1);
+            // a note tied to a core function tells the heart about it, now and then
+            const cs = G.coreOf[p.b];
+            if (cs.length && this.nerve && t - this.nerve.lastCoreSig > 0.6 && rand() < 0.3) { this.nerve.lastCoreSig = t; this.signalCore(p.b, cs[(rand() * cs.length) | 0]); }
             if (p.depth < 4) { const nb = G.adjLite[p.b]; for (let k = 0; k < Math.min(3, nb.length); k++) if (rand() < 0.5) { const j = nb[(rand() * nb.length) | 0]; if (j !== p.a) this.spawnSpark(p.b, j, p.depth + 1); } }
             for (let k = 0; k < TRAIL * 3; k++) arr[o + k] = FAR; return;
           }
