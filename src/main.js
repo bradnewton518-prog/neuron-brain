@@ -10,7 +10,7 @@ import { shellShader, nodeShader, pulseShader, dustShader, FinishShader } from '
 
 const SHELL_COLOR = new THREE.Color(0.55, 0.68, 1.0);
 const EDGE_BLUE = [0.44, 0.56, 0.85]; // the original synapse colour
-const TRAIL = 9;         // points per comet spark
+const TRAIL = 4;         // points per comet spark
 const CASCADE_SLOTS = 180; // sparks reserved for thought cascades
 const FAR = 1e4;          // parks unused sparks out of view
 
@@ -376,13 +376,13 @@ class NeuronBrainView extends ItemView {
       this.brain.add(this.hiLines);
 
       // comet sparks: ambient ones roam the synapses, cascade slots carry chains of thought
-      const PA = shown.length ? Math.min(500, Math.max(60, shown.length / 8 | 0)) : 0, cap = PA + CASCADE_SLOTS;
+      const PA = shown.length ? Math.min(260, Math.max(40, shown.length / 16 | 0)) : 0, cap = PA + CASCADE_SLOTS;
       const pg = new THREE.BufferGeometry(), fade = new Float32Array(cap * TRAIL), kind = new Float32Array(cap * TRAIL);
       for (let s = 0; s < cap; s++) for (let k = 0; k < TRAIL; k++) { fade[s * TRAIL + k] = 1 - k / TRAIL; kind[s * TRAIL + k] = s >= PA ? 1 : 0; }
       pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cap * TRAIL * 3).fill(FAR), 3));
       pg.setAttribute('fade', new THREE.BufferAttribute(fade, 1)); pg.setAttribute('kind', new THREE.BufferAttribute(kind, 1));
       const pm = new THREE.ShaderMaterial({
-        uniforms: { px: { value: this.renderer.getPixelRatio() }, color: { value: new THREE.Color(0.7, 0.85, 1.0) }, hot: { value: new THREE.Color(1.0, 0.95, 0.9) } },
+        uniforms: { px: { value: this.renderer.getPixelRatio() }, color: { value: new THREE.Color(0.5, 0.88, 1.0) }, hot: { value: new THREE.Color(0.85, 0.97, 1.0) } },
         vertexShader: pulseShader.vertex, fragmentShader: pulseShader.fragment,
         transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
       });
@@ -391,6 +391,7 @@ class NeuronBrainView extends ItemView {
         : { alive: false, t: 0, s: 0.9, c: [0, 0, 0] });
       slots.forEach(p => { if (p.alive) { [p.a, p.b] = shown[p.e]; p.c = Array.from(ctrl.subarray(p.e * 3, p.e * 3 + 3)); } });
       this.pulse = { points: new THREE.Points(pg, pm), slots, PA, focus: null, nextThought: 1.5 };
+      this.pulse.points.frustumCulled = false; // sparks move every frame; never let them be culled
       this.brain.add(this.pulse.points);
 
       // labels for the biggest clusters
@@ -525,7 +526,7 @@ class NeuronBrainView extends ItemView {
             for (let k = 0; k < TRAIL * 3; k++) arr[o + k] = FAR; return;
           }
         }
-        const gap = s < P.PA ? 0.05 : 0.06;
+        const gap = s < P.PA ? 0.016 : 0.02;
         for (let k = 0; k < TRAIL; k++) {
           const tt = p.t - k * gap;
           if (tt < 0) { arr[o + k * 3] = arr[o + k * 3 + 1] = arr[o + k * 3 + 2] = FAR; continue; }

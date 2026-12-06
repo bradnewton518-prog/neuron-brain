@@ -85,13 +85,21 @@ export const pulseShader = {
     void main() {
       vec4 mv = modelViewMatrix * vec4(position, 1.0);
       gl_Position = projectionMatrix * mv;
-      gl_PointSize = px * (kind > 0.5 ? 9.0 : 6.5) * (0.35 + 0.65 * fade) * (1.6 / -mv.z);
+      // a bright dot at the head, with a short tail that shrinks fast
+      float head = step(0.99, fade);
+      gl_PointSize = px * (kind > 0.5 ? 10.0 : 7.5) * mix(0.25 + 0.4 * fade * fade, 1.0, head) * (1.6 / -mv.z);
       vF = fade; vK = kind;
     }`,
   fragment: `
     uniform vec3 color; uniform vec3 hot;
     varying float vF; varying float vK;
-    void main() { ${DOT} vec3 col = mix(color, hot, vK); gl_FragColor = vec4(col * a * pow(vF, 1.6) * (vK > 0.5 ? 1.4 : 1.0), 1.0); }`
+    void main() {
+      ${DOT}
+      vec3 col = mix(color, hot, vK);
+      float head = step(0.99, vF);
+      float k = mix(0.3 * vF * vF, 1.5, head) * (vK > 0.5 ? 1.3 : 1.0);
+      gl_FragColor = vec4(col * a * k, 1.0);
+    }`
 };
 
 export const dustShader = {
