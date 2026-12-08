@@ -1018,6 +1018,7 @@ class NeuronBrainView extends ItemView {
   // the circulation: named arteries and veins from head to fingertips, and the pulmonary circuit through the lungs
   buildCirculation() {
     const C = circulation(p => heartAt(p).toArray(), rand);
+    this.buildVesselGraph(C.vessels);
     // arteries and pulmonary veins carry oxygenated blood (red); veins and pulmonary arteries carry it back (blue)
     const red = v => v.kind === 'art' || v.kind === 'pv';
     this.circArt = this.tubeMat([0.95, 0.13, 0.2], [0.8, 0.1, 0.22], 1.0);
@@ -1314,12 +1315,12 @@ class NeuronBrainView extends ItemView {
       vertexShader: pulseShader.vertex, fragmentShader: pulseShader.fragment, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
     });
     const pts = new THREE.Points(g, m); pts.frustumCulled = false; this.brain.add(pts);
-    this.blood = { points: pts, slots: Array.from({ length: BLOOD_SLOTS }, () => ({ alive: false, a: 0, b: 0, c: [0, 0, 0], t: 0, s: 1 })), next: 0 };
+    this.blood = { points: pts, slots: Array.from({ length: BLOOD_SLOTS }, () => ({ alive: false, a: 0, b: 0, c: [0, 0, 0], t: 0, s: 1, g: 1 })), next: 0 };
   }
   bloodCell(i, j, out) {
     const B = this.blood, q = B.slots.findIndex(c => !c.alive); if (q < 0) return;
     const c = B.slots[q]; Object.assign(c, { alive: true, t: 0, s: 0.3 + rand() * 0.35 });
-    [c.a, c.b] = out ? [i, j] : [j, i]; curveCtrl(this.G.pos, c.a, c.b, c.c);
+    [c.a, c.b] = out ? [i, j] : [j, i]; curveCtrl(this.G.pos, c.a, c.b, c.c); c.g = this.linkPace(c.a, c.b); c.s *= c.g;
     const kd = B.points.geometry.attributes.kind; for (let k = 0; k < BLOOD_TRAIL; k++) kd.array[q * BLOOD_TRAIL + k] = out ? 1 : 0; kd.needsUpdate = true;
   }
   // a rush of blood when you open or click a note
@@ -1335,7 +1336,7 @@ class NeuronBrainView extends ItemView {
       const o = q * BLOOD_TRAIL * 3;
       if (c.alive && G) { c.t += dt * c.s; if (c.t >= 1) c.alive = false; }
       if (!c.alive || !G) { for (let k = 0; k < BLOOD_TRAIL * 3; k++) arr[o + k] = FAR; return; }
-      for (let k = 0; k < BLOOD_TRAIL; k++) bezier(G.pos, c.a, c.b, c.c, Math.max(0, c.t - k * 0.012), arr, o + k * 3);
+      for (let k = 0; k < BLOOD_TRAIL; k++) this.linkAt(c.a, c.b, c.c, Math.max(0, c.t - k * 0.012 * c.g), arr, o + k * 3);
     });
     B.points.geometry.attributes.position.needsUpdate = true;
   }
@@ -1472,13 +1473,74 @@ class NeuronBrainView extends ItemView {
 
   // light up a note's synapses so the blood cells have lines to run along
   traceLinks(i, op) {
-    const G = this.G, SEG = 10, hp = new Float32Array(i === undefined ? 0 : G.adj[i].length * SEG * 6), c3 = [0, 0, 0];
-    if (i !== undefined) G.adj[i].forEach((j, k) => {
-      curveCtrl(G.pos, i, j, c3);
-      for (let s = 0; s < SEG; s++) { const o = (k * SEG + s) * 6; bezier(G.pos, i, j, c3, s / SEG, hp, o); bezier(G.pos, i, j, c3, (s + 1) / SEG, hp, o + 3); }
+    const G = this.G, js = i === undefined ? [] : G.adj[i], segs = js.map(j => this.linkPath(i, j) ? 90 : 10);
+    const hp = new Float32Array(segs.reduce((a, n) => a + n, 0) * 6), c3 = [0, 0, 0]; let o = 0;
+    js.forEach((j, k) => {
+      const S = segs[k]; curveCtrl(G.pos, i, j, c3);
+      for (let s = 0; s < S; s++, o += 6) { this.linkAt(i, j, c3, s / S, hp, o); this.linkAt(i, j, c3, (s + 1) / S, hp, o + 3); }
     });
     this.hiLines.geometry.dispose(); this.hiLines.geometry = new THREE.BufferGeometry(); this.hiLines.geometry.setAttribute('position', new THREE.BufferAttribute(hp, 3));
     this.hiLines.material.opacity = op;
+  }
+
+  // the arteries as a graph, so a link that leaves the brain can travel along real vessels
+  // (veins are left out: arteries reach every note, and one tree keeps the routes clean)
+  buildVesselGraph(vessels) {
+    const list = vessels.filter(v => v.kind !== 'vein'), base = new Map(), P = [];
+    list.forEach(v => { base.set(v, P.length / 3); for (const p of v.pts) P.push(p[0], p[1], p[2]); });
+    const n = P.length / 3, nb = Array.from({ length: n }, () => []);
+    const d = (a, b) => Math.hypot(P[a * 3] - P[b * 3], P[a * 3 + 1] - P[b * 3 + 1], P[a * 3 + 2] - P[b * 3 + 2]);
+    const link = (a, b) => { const w = d(a, b); nb[a].push(b, w); nb[b].push(a, w); };
+    for (const v of list) {
+      const b = base.get(v), m = v.pts.length;
+      for (let k = 0; k < m - 1; k++) link(b + k, b + k + 1);
+      if (v.parent && base.has(v.parent)) { const pb = base.get(v.parent); link(b, pb + v.at); if (v.at + 1 < v.parent.pts.length) link(b, pb + v.at + 1); }
+      else { // a trunk with no parent (aorta, pulmonary trunk and veins) joins whatever vessel it starts beside
+        let best = -1, bd = 1e9;
+        for (let q = 0; q < n; q++) if (q < b || q >= b + m) { const w = d(b, q); if (w < bd) { bd = w; best = q; } }
+        if (best >= 0) link(b, best);
+      }
+    }
+    this.vg = { P, nb, n };
+  }
+  // notes in the heart, lungs and hands are in the body; a link to one runs through the vessels
+  linkPath(a, b) {
+    const G = this.G; if (!this.vg || !(G.isCore[a] || G.isClient[a] || G.isOrphan[a] || G.isCore[b] || G.isClient[b] || G.isOrphan[b])) return null;
+    const lo = Math.min(a, b), hi = Math.max(a, b), key = lo * G.n + hi, M = G.vpaths || (G.vpaths = new Map());
+    let p = M.get(key); if (p === undefined) { p = this.vgRoute(lo, hi); M.set(key, p); }
+    return p;
+  }
+  // a point along the link from a to b: through the vessels when it leaves the brain, otherwise its curved synapse
+  linkAt(a, b, c, t, out, o) {
+    const p = this.linkPath(a, b);
+    if (p) this.sampleArt(p, a < b ? t : 1 - t, out, o); else bezier(this.G.pos, a, b, c, t, out, o);
+  }
+  // long routes through the body slow a traveller down so it moves at its usual pace
+  linkPace(a, b) { const p = this.linkPath(a, b); return p ? Math.min(1, 1.1 / p.L) : 1; }
+  vgNear(i) {
+    const V = this.vg, G = this.G, M = G.vnear || (G.vnear = new Map()); let r = M.get(i); if (r !== undefined) return r;
+    const x = G.pos[i * 3], y = G.pos[i * 3 + 1], z = G.pos[i * 3 + 2]; let bd = 1e9; r = 0;
+    for (let q = 0; q < V.n; q++) { const w = (V.P[q * 3] - x) ** 2 + (V.P[q * 3 + 1] - y) ** 2 + (V.P[q * 3 + 2] - z) ** 2; if (w < bd) { bd = w; r = q; } }
+    M.set(i, r); return r;
+  }
+  // shortest way through the vessels between the two notes' nearest vessels
+  vgRoute(a, b) {
+    const V = this.vg, G = this.G, s = this.vgNear(a), e = this.vgNear(b); if (s === e) return null;
+    const dist = new Float64Array(V.n).fill(Infinity), prev = new Int32Array(V.n).fill(-1), H = [];
+    const push = (w, v) => { H.push([w, v]); let k = H.length - 1; while (k) { const q = (k - 1) >> 1; if (H[q][0] <= H[k][0]) break; [H[q], H[k]] = [H[k], H[q]]; k = q; } };
+    const pop = () => { const top = H[0], last = H.pop(); if (H.length) { H[0] = last; let k = 0; for (;;) { const l = 2 * k + 1, r = l + 1; let m = k; if (l < H.length && H[l][0] < H[m][0]) m = l; if (r < H.length && H[r][0] < H[m][0]) m = r; if (m === k) break; [H[m], H[k]] = [H[k], H[m]]; k = m; } } return top; };
+    dist[s] = 0; push(0, s);
+    while (H.length) {
+      const [w, u] = pop(); if (u === e) break; if (w > dist[u]) continue;
+      const L = V.nb[u]; for (let k = 0; k < L.length; k += 2) { const v = L[k], nw = w + L[k + 1]; if (nw < dist[v]) { dist[v] = nw; prev[v] = u; push(nw, v); } }
+    }
+    if (prev[e] < 0) return null;
+    const pts = [[G.pos[b * 3], G.pos[b * 3 + 1], G.pos[b * 3 + 2]]];
+    for (let u = e; u >= 0; u = prev[u]) pts.push([V.P[u * 3], V.P[u * 3 + 1], V.P[u * 3 + 2]]);
+    pts.push([G.pos[a * 3], G.pos[a * 3 + 1], G.pos[a * 3 + 2]]); pts.reverse();
+    const clean = pts.filter((p, k) => !k || Math.hypot(p[0] - pts[k - 1][0], p[1] - pts[k - 1][1], p[2] - pts[k - 1][2]) > 0.004);
+    if (clean.length < 3) return null;
+    const path = this.curve(clean); path.L = this.pathLen(path); return path;
   }
   openNote(i) { this.app.workspace.openLinkText(this.G.paths[i], '', 'tab'); }
 
@@ -1540,7 +1602,7 @@ class NeuronBrainView extends ItemView {
     for (let s = P.PA; s < P.slots.length; s++) {
       const p = P.slots[s]; if (p.alive) continue;
       p.alive = true; p.a = a; p.b = b; p.t = 0; p.s = 0.7 + rand() * 0.5; p.depth = depth;
-      curveCtrl(this.G.pos, a, b, p.c); return;
+      curveCtrl(this.G.pos, a, b, p.c); p.g = this.linkPace(a, b); p.s *= p.g; return;
     }
   }
 
@@ -1651,8 +1713,8 @@ class NeuronBrainView extends ItemView {
         if (p.t >= 1) {
           if (s < P.PA) { // ambient spark: hop to another synapse (or around the selected neuron)
             p.t = 0; p.s = 0.25 + rand() * 0.55;
-            if (f !== null && G.adj[f].length && rand() < 0.6) { p.a = f; p.b = G.adj[f][(rand() * G.adj[f].length) | 0]; curveCtrl(G.pos, p.a, p.b, p.c); }
-            else if (G.shown.length) { p.e = (rand() * G.shown.length) | 0; [p.a, p.b] = G.shown[p.e]; p.c[0] = G.ctrl[p.e * 3]; p.c[1] = G.ctrl[p.e * 3 + 1]; p.c[2] = G.ctrl[p.e * 3 + 2]; }
+            if (f !== null && G.adj[f].length && rand() < 0.6) { p.a = f; p.b = G.adj[f][(rand() * G.adj[f].length) | 0]; curveCtrl(G.pos, p.a, p.b, p.c); p.g = this.linkPace(p.a, p.b); p.s *= p.g; }
+            else if (G.shown.length) { p.e = (rand() * G.shown.length) | 0; [p.a, p.b] = G.shown[p.e]; p.c[0] = G.ctrl[p.e * 3]; p.c[1] = G.ctrl[p.e * 3 + 1]; p.c[2] = G.ctrl[p.e * 3 + 2]; p.g = 1; }
           } else { // cascade spark arrived: light the neuron and maybe keep the thought going
             p.alive = false; if (!G.big[p.b]) G.flash[p.b] = Math.max(G.flash[p.b], 1);
             // a note tied to a core function tells the heart about it, now and then
@@ -1662,11 +1724,11 @@ class NeuronBrainView extends ItemView {
             for (let k = 0; k < TRAIL * 3; k++) arr[o + k] = FAR; return;
           }
         }
-        const gap = s < P.PA ? 0.016 : 0.02;
+        const gap = (s < P.PA ? 0.016 : 0.02) * (p.g || 1);
         for (let k = 0; k < TRAIL; k++) {
           const tt = p.t - k * gap;
           if (tt < 0) { arr[o + k * 3] = arr[o + k * 3 + 1] = arr[o + k * 3 + 2] = FAR; continue; }
-          bezier(G.pos, p.a, p.b, p.c, tt, arr, o + k * 3);
+          this.linkAt(p.a, p.b, p.c, tt, arr, o + k * 3);
         }
       });
       P.points.geometry.attributes.position.needsUpdate = true;
