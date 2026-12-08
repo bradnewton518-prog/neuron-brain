@@ -1138,7 +1138,7 @@ class NeuronBrainView extends ItemView {
     this.nodeGeo.attributes.size.array[i] = 0; this.nodeGeo.attributes.size.needsUpdate = true;
     for (const list of [G.adj, G.adjLite]) { list.forEach(l => { const k = l.indexOf(i); if (k >= 0) l.splice(k, 1); }); list[i] = []; }
     this.labels = this.labels.filter(l => l.i !== i || (l.el.remove(), false));
-    if (this.seen === i) { this.seen = undefined; this.organLbl?.eye.setText(''); }
+    if (this.seen === i) { this.seen = undefined; this.organLbl?.eye.setText(''); if (this.selected < 0) this.traceLinks(undefined, 0.4); }
     if (this.selected === i) this.release();
   }
   pickBorn(e) {
@@ -1221,6 +1221,7 @@ class NeuronBrainView extends ItemView {
   look(path, quiet) {
     const G = this.G; if (!G) return; const i = G.pathIdx.get(path); if (i === undefined) return;
     this.seen = i; this.organLbl?.eye.setText(`looking at · ${G.names[i]}`); this.refreshOpen();
+    if (this.selected < 0) this.traceLinks(i, 0.4);
     if (!quiet) { this.beam(); this.bloodRush(i); if (G.isClient[i]) this.handSignal(i); }
   }
   beam() {
@@ -1314,6 +1315,16 @@ class NeuronBrainView extends ItemView {
     return `${G.deg[i]} synapses${tag}${care}`;
   }
 
+  // light up a note's synapses so the blood cells have lines to run along
+  traceLinks(i, op) {
+    const G = this.G, SEG = 10, hp = new Float32Array(i === undefined ? 0 : G.adj[i].length * SEG * 6), c3 = [0, 0, 0];
+    if (i !== undefined) G.adj[i].forEach((j, k) => {
+      curveCtrl(G.pos, i, j, c3);
+      for (let s = 0; s < SEG; s++) { const o = (k * SEG + s) * 6; bezier(G.pos, i, j, c3, s / SEG, hp, o); bezier(G.pos, i, j, c3, (s + 1) / SEG, hp, o + 3); }
+    });
+    this.hiLines.geometry.dispose(); this.hiLines.geometry = new THREE.BufferGeometry(); this.hiLines.geometry.setAttribute('position', new THREE.BufferAttribute(hp, 3));
+    this.hiLines.material.opacity = op;
+  }
   openNote(i) { this.app.workspace.openLinkText(this.G.paths[i], '', 'tab'); }
 
   select(i) {
@@ -1321,12 +1332,7 @@ class NeuronBrainView extends ItemView {
     const a = this.nodeGeo.attributes.alpha, nb = new Set(G.adj[i]); nb.add(i);
     for (let k = 0; k < G.n; k++) a.array[k] = nb.has(k) ? 1.25 : (G.cl.of[k] === G.cl.of[i] ? 0.28 : 0.1);
     a.array[i] = 2; a.needsUpdate = true;
-    const SEG = 10, hp = new Float32Array(G.adj[i].length * SEG * 6), c3 = [0, 0, 0];
-    G.adj[i].forEach((j, k) => {
-      curveCtrl(G.pos, i, j, c3);
-      for (let s = 0; s < SEG; s++) { const o = (k * SEG + s) * 6; bezier(G.pos, i, j, c3, s / SEG, hp, o); bezier(G.pos, i, j, c3, (s + 1) / SEG, hp, o + 3); }
-    });
-    this.hiLines.geometry.dispose(); this.hiLines.geometry = new THREE.BufferGeometry(); this.hiLines.geometry.setAttribute('position', new THREE.BufferAttribute(hp, 3));
+    this.traceLinks(i, 0.8);
     this.edgeLines.material.opacity = this.edgeLines.userData.base * 0.3; this.pulse.focus = i;
     // shockwave of light from the chosen neuron, and a burst of thought along its synapses
     this.fxU.rO.value.fromArray(G.pos, i * 3); this.rippleT0 = this.clock.elapsedTime;
@@ -1362,7 +1368,7 @@ class NeuronBrainView extends ItemView {
   closePanel() {
     this.selected = -1; this.panel.hide(); if (!this.G) return;
     this.nodeGeo.attributes.alpha.array.fill(1); this.nodeGeo.attributes.alpha.needsUpdate = true;
-    this.hiLines.geometry.dispose(); this.hiLines.geometry = new THREE.BufferGeometry();
+    this.traceLinks(this.seen, 0.4);
     this.edgeLines.material.opacity = this.edgeLines.userData.base; this.pulse.focus = null;
   }
 
