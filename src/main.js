@@ -12,6 +12,7 @@ import { nervousSystem, vertebrae, sp } from './nerves.js';
 import { EYES, CHIASM, visualPath, KIDNEYS, SPLEEN, AORTA_LOW, IVC_LOW, kidneyField, spleenField, sampleField, sampleEye } from './organs.js';
 import { LUNG_C, HILUM, TRACHEA, oneLung, sampleLung, bronchi, insideLung } from './lungs.js';
 import { handToWorld, sampleHand, armNerves, armSensor, armBones, armRoute, clientSpots, spotRoute } from './hands.js';
+import { circulation } from './vessels.js';
 
 const SHELL_COLOR = new THREE.Color(0.55, 0.68, 1.0);
 const EDGE_BLUE = [0.44, 0.56, 0.85]; // the original synapse colour
@@ -939,20 +940,14 @@ class NeuronBrainView extends ItemView {
     this.opticPath = s => [EYES[s < 0 ? 0 : 1], eyeBack(s), [s * 0.15, -0.34, 0.85], CHIASM, ...visualPath(s)];
     this.tubeCloud([-1, 1].flatMap(s => [{ pts: [eyeBack(s), [s * 0.15, -0.34, 0.85], CHIASM], r: 0.008, u: 0 }, { pts: [CHIASM, ...visualPath(s)], r: 0.006, u: 0.6, d: 500 }]),
       this.opticMat = this.tubeMat([0.75, 0.95, 1.0], [0.4, 0.6, 0.95]));
-    // kidneys with their blood vessels and ureters
+    // kidneys and ureters (their blood vessels are part of the circulation below)
     this.kidneys = KIDNEYS.map((c, i) => {
       const s = i ? 1 : -1;
       const d = sampleField(kidneyField, [0.13, 0.21, 0.1], 2600, rand, (x, y, z) => x < -0.06 ? [0.95, 0.55, 0.5, 0.3] : [0.78, 0.26, 0.32, 0]);
       const pts = this.organPoints(d, 0.9, s); pts.position.fromArray(c); this.scene.add(pts);
       return { pts, mat: pts.material, hilum: [c[0] - s * 0.1, c[1], c[2] + 0.02] };
     });
-    this.vesselMat2 = this.tubeMat([1.0, 0.3, 0.35], [0.4, 0.45, 1.0]);
-    const aortaTop = heartAt([0.64, 0.6, -0.52]).toArray(), ivcTop = heartAt([-0.58, -0.45, -0.25]).toArray();
-    this.tubeCloud([
-      { pts: [aortaTop, [0.06, -2.2, -0.42], AORTA_LOW], r: 0.012, u: 0 }, { pts: [ivcTop, [-0.08, -2.3, -0.38], IVC_LOW], r: 0.012, u: 1 },
-      ...this.kidneys.flatMap(k => [{ pts: [AORTA_LOW, k.hilum], r: 0.006, u: 0 }, { pts: [IVC_LOW, [k.hilum[0], k.hilum[1] + 0.03, k.hilum[2] + 0.02]], r: 0.006, u: 1 }]),
-      { pts: [[0.06, -2.45, -0.42], [0.4, -2.42, -0.3], [SPLEEN[0] - 0.08, SPLEEN[1], SPLEEN[2]]], r: 0.005, u: 0 }
-    ], this.vesselMat2);
+    this.buildCirculation();
     this.ureterMat = this.tubeMat([1.0, 0.9, 0.5], [0.8, 0.7, 0.35], 0.8);
     this.tubeCloud(this.kidneys.map((k, i) => { const s = i ? 1 : -1; return { pts: [k.hilum, [s * 0.3, -2.85, -0.36], [s * 0.2, -3.2, -0.2]], r: 0.004, u: 0.3 }; }), this.ureterMat);
     // spleen
@@ -983,6 +978,40 @@ class NeuronBrainView extends ItemView {
   }
 
   // ---------- arms and hands: client sites ----------
+  // the circulation: named arteries and veins from head to fingertips, and the pulmonary circuit through the lungs
+  buildCirculation() {
+    const C = circulation(p => heartAt(p).toArray(), rand);
+    // arteries and pulmonary veins carry oxygenated blood (red); veins and pulmonary arteries carry it back (blue)
+    const red = v => v.kind === 'art' || v.kind === 'pv';
+    this.circArt = this.tubeMat([0.95, 0.13, 0.2], [0.8, 0.1, 0.22], 1.0);
+    this.circVein = this.tubeMat([0.28, 0.42, 1.0], [0.24, 0.36, 0.95], 0.95);
+    // vessels over the brain stay sparse so the notes underneath still show
+    const inHead = v => v.pts.reduce((a, p) => a + p[1], 0) / v.pts.length > -0.7;
+    const cloud = (list, mat, u) => this.tubeCloud(list.map(v => ({ pts: v.pts, r: v.r, d: v.d * (inHead(v) ? 0.45 : 0.9), u: u(v) })), mat);
+    cloud(C.vessels.filter(red), this.circArt, v => v.tier * 0.06);
+    cloud(C.vessels.filter(v => !red(v)), this.circVein, () => 0.75);
+    const mk = list => list.map(r => { const c = this.curve(r); c.L = this.pathLen(c); return c; });
+    this.circ = { art: mk(C.routes.art), vein: mk(C.routes.vein), pa: mk(C.routes.pa), pv: mk(C.routes.pv), next: 0 };
+    this.redCells = this.makePool(220, 5, [1.0, 0.12, 0.16], [1.8, 0.16, 0.22], 1.25);
+    this.blueCells = this.makePool(200, 5, [0.3, 0.4, 1.0], [0.45, 0.6, 1.8], 1.25);
+  }
+  // each beat squirts red cells out through the arteries and blue ones into the lungs
+  circBeat() {
+    const C = this.circ, pick = l => l[(rand() * l.length) | 0];
+    for (let k = 0; k < 7; k++) { const p = pick(C.art); this.launch(this.redCells, p, p.L / 1.5); }
+    for (let k = 0; k < 2; k++) { const p = pick(C.pa); this.launch(this.blueCells, p, p.L / 0.8); }
+  }
+  // venous blood drifts back steadily, without the pulse
+  runCirc(dt) {
+    const C = this.circ, pick = l => l[(rand() * l.length) | 0];
+    if ((C.next -= dt) <= 0) {
+      C.next = 0.09;
+      const v = pick(C.vein); this.launch(this.blueCells, v, v.L / 0.7);
+      if (rand() < 0.35) { const p = pick(C.pv); this.launch(this.redCells, p, p.L / 0.7); }
+    }
+    this.runPool(this.redCells, dt, 0.0035); this.runPool(this.blueCells, dt, 0.0035);
+  }
+
   buildHands() {
     seed = 4242;
     // the hands: a faint glowing skin with creases at the joints and across the palm
@@ -1404,7 +1433,7 @@ class NeuronBrainView extends ItemView {
     this.heartMat.uniforms.sys.value = beat; this.heartMat.uniforms.atr.value = atrialKick(ph);
     this.heartHaze.uniforms.color.value.setRGB(1.0, 0.2, 0.28).multiplyScalar(0.7 + 1.2 * beat);
     if (this.arteryMat) { this.arteryMat.uniforms.t.value = t; this.arteryMat.uniforms.beat.value = beat; }
-    if (bi !== this.lastBeat) { this.lastBeat = bi; if (intro >= 1) this.pump(); }
+    if (bi !== this.lastBeat) { this.lastBeat = bi; if (intro >= 1) { this.pump(); this.circBeat(); } }
     // breathing: the lungs swell and settle, orphan notes fade on the out-breath, and each in-breath sends oxygen to fresh notes
     const bp = (t / BREATH_T) % 1, breath = 0.5 - 0.5 * Math.cos(bp * Math.PI * 2);
     this.lungs.forEach((L, i) => {
@@ -1541,8 +1570,8 @@ class NeuronBrainView extends ItemView {
         E.grp.quaternion.slerp(this.gazeObj.quaternion, 0.12); E.grp.scale.set(1, 1 - 0.85 * lid, 1);
         E.mat.uniforms.t.value = t; E.mat.uniforms.gain.value = 1 - 0.7 * lid;
       }
-      this.opticMat.uniforms.t.value = t; this.vesselMat2.uniforms.t.value = t; this.ureterMat.uniforms.t.value = t;
-      this.vesselMat2.uniforms.beat.value = beat;
+      this.opticMat.uniforms.t.value = t; this.ureterMat.uniforms.t.value = t;
+      for (const m of [this.circArt, this.circVein]) { m.uniforms.t.value = t; m.uniforms.beat.value = beat; }
       this.kidneyGlow *= Math.exp(-dt * 1.5);
       for (const K of this.kidneys) { K.mat.uniforms.t.value = t; K.mat.uniforms.gain.value = 1 + 1.2 * this.kidneyGlow + (this.tagLock ? 0.5 : 0); }
       this.handMats.forEach((m, k) => { this.handGlow[k] *= Math.exp(-dt * 1.8); m.uniforms.t.value = t; m.uniforms.gain.value = 1.25 + 0.9 * this.handGlow[k]; });
@@ -1552,6 +1581,7 @@ class NeuronBrainView extends ItemView {
         if (!this.tagLock && (this.nextFilter -= dt) <= 0) { this.nextFilter = 6; this.filterTag(this.tagIdx + 1, false); }
         if ((this.nextImmune -= dt) <= 0) { this.nextImmune = 1.1 + rand() * 0.8; this.sendImmune(); }
       }
+      if (intro >= 1) this.runCirc(dt);
       this.runPool(this.beams, dt, 0.008); this.runPool(this.immune, dt, 0.01);
       // immune cells circle the notes they reached
       const sw = this.swarmPool.points.geometry.attributes.position.array; sw.fill(FAR);
