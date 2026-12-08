@@ -1,4 +1,4 @@
-import { Plugin, ItemView, Notice, getAllTags } from 'obsidian';
+import { Plugin, ItemView, Notice, PluginSettingTab, Setting, getAllTags } from 'obsidian';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -80,6 +80,40 @@ function bezier(pos, a, b, c, t, out, o) {
 }
 
 const VIEW = 'neuron-brain-view';
+const DEFAULT_SETTINGS = { pulse: true, guideFolder: 'Guides' };
+
+/* ---------- guides: a topic becomes a structured reference note, assembled from the notes you already have ---------- */
+const STOP = new Set('a an and are as at be by can do does for from get how i if in into is it its make my of on or so that the this to up use using want what when where which why will with you your'.split(' '));
+const topicWords = s => [...new Set((s.toLowerCase().match(/[a-z0-9][a-z0-9+#-]*/g) || []).filter(w => w.length > 1 && !STOP.has(w)))];
+const clip = (t, n) => t.length <= n ? t : t.slice(0, n).replace(/\s+\S*$/, '') + '…';
+// the useful parts of a note: its opening paragraph, its first numbered list, its bullet points and short code examples
+function noteParts(md) {
+  const body = md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').replace(/!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)/g, '');
+  const codes = [];
+  for (const m of body.matchAll(/```([\w+-]*)\r?\n([\s\S]*?)```/g)) if (codes.length < 2 && m[2].trim() && m[2].split('\n').length <= 30) codes.push({ lang: m[1], code: m[2].trimEnd() });
+  const L = body.replace(/```[\s\S]*?```/g, '').split(/\r?\n/);
+  // prose paragraphs, skipping status badges (✅ …), navigation lines and lines that are only links
+  const paras = []; let cur = [];
+  const flush = () => { if (cur.length) paras.push(cur.join(' ')); cur = []; };
+  for (const l of L) {
+    const t = l.trim();
+    if (!t || /^(#|>|\||[-*+] |\d+[.)] |<|---)/.test(t)) { flush(); continue; }
+    if (/^[^\w\s`*_[("']/u.test(t) || /^(up|back to|see also|related)\b/i.test(t) || /^(\[\[[^\]]+\]\][\s·,]*)+$/.test(t)) { flush(); continue; }
+    cur.push(t);
+  }
+  flush();
+  const para = [paras.find(p => p.length >= 40) || paras[0] || ''];
+  // reference notes: a facts table and the first line of the syntax block say what the note is
+  const facts = L.map(l => l.match(/^\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$/)).filter(m => m && !/^-+$/.test(m[1]) && !/^(fact|chrome)$/i.test(m[1])).slice(0, 5).map(m => [m[1], m[2]]);
+  const syntax = codes[0] && codes[0].code.split('\n')[0].length <= 160 ? codes[0].code.split('\n')[0].trim() : '';
+  let steps = [], run = [];
+  for (const l of L) { const m = l.match(/^\d+[.)]\s+(.+)/); if (m) run.push(m[1].trim()); else if (l.trim()) { if (run.length >= 2 && !steps.length) steps = run; run = []; } }
+  if (run.length >= 2 && !steps.length) steps = run;
+  const bullets = L.map(l => l.match(/^[-*+]\s+(.+)/)?.[1].trim()).filter(b => b && b.split(/\s+/).length >= 4 && b.length <= 220 && !/^\[\[[^\]]+\]\]$/.test(b) && !/https?:\/\//.test(b)).slice(0, 6);
+  const summary = clip(para[0], 340), gist = summary.length >= 40 ? summary : syntax ? '`' + syntax + '`' : facts.length ? facts.slice(0, 3).map(f => `${f[0]}: ${f[1]}`).join(' · ') : summary;
+  return { summary: gist, steps: steps.slice(0, 12), bullets, codes, facts };
+}
+const titleCase = s => s.replace(/\s+/g, ' ').trim().replace(/^./, c => c.toUpperCase());
 
 /* ---------- seeded random ---------- */
 let seed = 1337;
@@ -203,6 +237,8 @@ class NeuronBrainView extends ItemView {
     refresh.onclick = () => this.build();
     const cap = ctr.createEl('button', { text: '+ Thought' }); cap.title = 'Quick capture: type an idea and a new neuron is born (N)';
     cap.onclick = () => this.openCapture();
+    const guide = ctr.createEl('button', { text: '+ Guide' }); guide.title = 'Type a topic and get a full guide note built from your own notes (G)';
+    guide.onclick = () => this.openCapture('guide');
     this.tip = this.wrap.createDiv({ cls: 'nv-tip' });
     this.panel = this.wrap.createDiv({ cls: 'nv-panel' });
     this.labelBox = this.wrap.createDiv({ cls: 'nv-labels' });
@@ -213,11 +249,11 @@ class NeuronBrainView extends ItemView {
     this.capture.hide();
     this.capIn.addEventListener('keydown', e => {
       e.stopPropagation(); this.lastActive = this.clock?.elapsedTime ?? 0;
-      if (e.key === 'Enter') { e.preventDefault(); this.saveThought(this.capIn.value, e.ctrlKey || e.metaKey); }
+      if (e.key === 'Enter') { e.preventDefault(); if (this.capMode === 'guide') this.makeGuide(this.capIn.value); else this.saveThought(this.capIn.value, e.ctrlKey || e.metaKey); }
       else if (e.key === 'Escape') { e.preventDefault(); this.closeCapture(); }
     });
     this.tip.hide(); this.panel.hide();
-    this.wrap.createDiv({ cls: 'nv-help', text: 'drag · rotate   scroll · zoom   click · trace synapses   ctrl-click · open note   n · new thought   esc · release' });
+    this.wrap.createDiv({ cls: 'nv-help', text: 'drag · rotate   scroll · zoom   click · trace synapses   ctrl-click · open note   n · new thought   g · guide   esc · release' });
     this.loading = this.wrap.createDiv({ cls: 'nv-loading', text: 'growing neurons…' });
 
     this.initThree();
@@ -312,6 +348,7 @@ class NeuronBrainView extends ItemView {
       wake();
       if (e.key === 'Escape') this.release();
       else if ((e.key === 'n' || e.key === 'N') && e.target === this.wrap && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); this.openCapture(); }
+      else if ((e.key === 'g' || e.key === 'G') && e.target === this.wrap && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); this.openCapture('guide'); }
     });
     this.wrap.tabIndex = 0;
 
@@ -357,7 +394,7 @@ class NeuronBrainView extends ItemView {
     g.setAttribute('col', new THREE.BufferAttribute(h.col, 3));
     g.setAttribute('part', new THREE.BufferAttribute(h.part, 1));
     this.heartMat = new THREE.ShaderMaterial({
-      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 1.15 }, uIntro: this.fxU.uIntro, sys: { value: 0 }, atr: { value: 0 }, gain: { value: 1 } },
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * 1.15 }, uIntro: this.fxU.uIntro, sys: { value: 0 }, atr: { value: 0 }, gain: { value: 1 }, pulse: { value: 1 } },
       vertexShader: heartShader.vertex, fragmentShader: heartShader.fragment,
       transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
     });
@@ -897,7 +934,7 @@ class NeuronBrainView extends ItemView {
     g.setAttribute('rnd', new THREE.BufferAttribute(d.rnd, 1)); g.setAttribute('crease', new THREE.BufferAttribute(d.crease, 1));
     g.setAttribute('col', new THREE.BufferAttribute(d.col, 3)); g.setAttribute('part', new THREE.BufferAttribute(d.part, 1));
     const m = new THREE.ShaderMaterial({
-      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * px }, uIntro: this.fxU.uIntro, sys: { value: 0 }, atr: { value: 0 }, gain: { value: 1 } },
+      uniforms: { t: { value: 0 }, px: { value: this.renderer.getPixelRatio() * px }, uIntro: this.fxU.uIntro, sys: { value: 0 }, atr: { value: 0 }, gain: { value: 1 }, pulse: { value: 1 } },
       vertexShader: heartShader.vertex, fragmentShader: heartShader.fragment, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending
     });
     return new THREE.Points(g, m);
@@ -1039,11 +1076,100 @@ class NeuronBrainView extends ItemView {
   }
 
   // ---------- quick capture ----------
-  openCapture() {
+  openCapture(mode = 'thought') {
     if (!this.G) return;
-    const from = this.selected >= 0 ? this.G.names[this.selected] : null;
-    this.capHint.setText(`Enter · save${from ? ` (linked to "${from}")` : ''}    Ctrl+Enter · save and open    Esc · cancel`);
+    this.capMode = mode; this.capture.toggleClass('nv-guide', mode === 'guide');
+    if (mode === 'guide') {
+      this.capIn.placeholder = 'A topic…  e.g. sticky header css, form validation, lazy loading images';
+      this.capHint.setText('Enter · build a guide from your notes    Esc · cancel');
+    } else {
+      const from = this.selected >= 0 ? this.G.names[this.selected] : null;
+      this.capIn.placeholder = 'A new thought…  use [[note name]] to connect it';
+      this.capHint.setText(`Enter · save${from ? ` (linked to "${from}")` : ''}    Ctrl+Enter · save and open    Esc · cancel`);
+    }
     this.capture.show(); this.capIn.value = ''; this.capIn.focus();
+  }
+
+  // ---------- guides ----------
+  // find the notes that best match a topic: words in the name count most, then headings and tags, plus their neighbours
+  guideSources(topic) {
+    const G = this.G, words = topicWords(topic), phrase = topic.toLowerCase().trim(), mc = this.app.metadataCache;
+    if (!words.length) return [];
+    const score = new Float32Array(G.n);
+    for (let i = 0; i < G.n; i++) {
+      if (G.gone.has(i) || G.isClient[i]) continue;
+      const name = G.names[i].toLowerCase(), nw = [...new Set(name.match(/[a-z0-9][a-z0-9+#-]*/g) || [])];
+      const dirw = new Set((G.paths[i].toLowerCase().split('/').slice(0, -1).join(' ').match(/[a-z0-9][a-z0-9+#-]*/g) || []));
+      let s = 0;
+      for (const w of words) {
+        if (nw.includes(w)) s += 3;
+        else if (w.length >= 4 && nw.some(x => x.startsWith(w) || (x.length >= 4 && w.startsWith(x)))) s += 1.5; // plurals and word forms
+        if (dirw.has(w)) s += 2; // the folder it lives in
+      }
+      if (s === 0) continue;
+      if (name.includes(phrase)) s += 6;
+      const f = this.app.vault.getAbstractFileByPath(G.paths[i]), c = f && mc.getFileCache(f);
+      if (c) {
+        const heads = (c.headings || []).map(h => h.heading.toLowerCase()).join(' '), tags = (getAllTags(c) || []).join(' ').toLowerCase();
+        for (const w of words) { if (heads.includes(w)) s += 0.5; if (tags.includes(w)) s += 1; }
+      }
+      score[i] = s + Math.min(1, G.deg[i] / 40); // well-linked notes win ties
+    }
+    // a note linked to several strong matches is probably on topic too
+    const best = Math.max(...score);
+    if (best <= 0) return [];
+    for (let i = 0; i < G.n; i++) if (score[i] >= best * 0.6 && G.deg[i] <= 50) for (const j of G.adj[i]) if (!G.gone.has(j) && !G.isClient[j]) score[j] += 0.4;
+    return [...score.keys()].filter(i => score[i] >= Math.max(2.5, best * 0.35)).sort((a, b) => score[b] - score[a]).slice(0, 12);
+  }
+  async makeGuide(raw) {
+    const topic = raw.trim(), G = this.G; if (!topic || !G) return;
+    const src = this.guideSources(topic);
+    if (!src.length) { this.capHint.setText('No notes in your vault match that topic yet. Try other words.    Esc · cancel'); return; }
+    this.capHint.setText(`Reading ${src.length} notes…`);
+    const notes = [];
+    for (const i of src) {
+      const f = this.app.vault.getAbstractFileByPath(G.paths[i]); if (!f) continue;
+      const parts = noteParts(await this.app.vault.cachedRead(f));
+      notes.push({ i, name: G.names[i], link: `[[${this.app.metadataCache.fileToLinktext(f, '')}]]`, ...parts });
+    }
+    const title = titleCase(topic.replace(/[\\/:*?"<>|#^[\]]/g, '')).slice(0, 90) || 'Guide';
+    const out = [], said = notes.filter(n => n.summary);
+    out.push(`> [!info] Built from ${notes.length} note${notes.length > 1 ? 's' : ''} in your vault. Edit freely: it's a normal note now.`, '');
+    // overview: the best match's opening paragraph, then how the other top notes fit in
+    out.push('## Overview', '');
+    if (said[0]) out.push(`${said[0].summary} (from ${said[0].link})`, '');
+    for (const n of said.slice(1, 3)) out.push(`- **${n.link}**: ${clip(n.summary, 200)}`);
+    out.push('');
+    // the facts table of the best-matching reference note
+    const ref = notes.slice(0, 3).find(n => n.facts.length >= 2);
+    if (ref) { out.push('## Key facts', '', `*From ${ref.link}*`, '', '| | |', '| --- | --- |', ...ref.facts.map(f => `| ${f[0]} | ${f[1]} |`), ''); }
+    // step-by-step instructions from the first note that has a numbered list
+    const how = notes.find(n => n.steps.length);
+    if (how) { out.push('## Step by step', '', `*From ${how.link}*`, ''); how.steps.forEach((st, k) => out.push(`${k + 1}. ${st}`)); out.push(''); }
+    // short, runnable examples
+    const ex = notes.flatMap(n => n.codes.map(c => ({ ...c, link: n.link }))).slice(0, 3);
+    if (ex.length) { out.push('## Examples', ''); for (const c of ex) out.push(`*From ${c.link}*`, '', '```' + c.lang, c.code, '```', ''); }
+    // things worth remembering
+    const seen = new Set(), pts = [];
+    for (const n of notes) for (const b of n.bullets) { const k = b.toLowerCase().slice(0, 50); if (!seen.has(k) && pts.length < 10) { seen.add(k); pts.push(`- ${b} (${n.link})`); } }
+    if (pts.length) out.push('## Key points', '', ...pts, '');
+    // a quick reference table of every source
+    out.push('## Quick reference', '', '| Note | What it covers |', '| --- | --- |');
+    for (const n of notes) out.push(`| ${n.link.replace('|', '\\|')} | ${clip(n.summary || 'see the note', 110).replace(/\|/g, '\\|').replace(/\n/g, ' ')} |`);
+    out.push('');
+    const body = `---\ntags: [guide]\ntopic: ${JSON.stringify(topic)}\ncreated: ${new Date().toISOString().slice(0, 10)}\n---\n` + out.join('\n');
+    const S = this.plugin.settings, dir = (S.guideFolder || '').replace(/^\/+|\/+$/g, '');
+    if (dir && !this.app.vault.getAbstractFileByPath(dir)) { try { await this.app.vault.createFolder(dir); } catch (e) { /* made in the meantime */ } }
+    const base = dir ? `${dir}/${title}` : title;
+    let path = `${base}.md`, k = 2;
+    while (this.app.vault.getAbstractFileByPath(path)) path = `${base} ${k++}.md`;
+    let file;
+    try { file = await this.app.vault.create(path, body); }
+    catch (err) { new Notice(`Couldn't save the guide: ${err.message}`); return; }
+    this.closeCapture();
+    this.birth(file, notes.map(n => n.i));
+    new Notice(`Guide built from ${notes.length} notes: ${file.basename}`);
+    this.app.workspace.getLeaf('tab').openFile(file);
   }
   closeCapture() { this.capture.hide(); this.wrap.focus(); }
   async saveThought(raw, open) {
@@ -1429,10 +1555,13 @@ class NeuronBrainView extends ItemView {
     this.dust.rotation.y = -t * 0.01;
     // the heart beats: atria kick, ventricles squeeze, and each beat pumps the core notes upward
     const ph = (t / BEAT_T) % 1, bi = Math.floor(t / BEAT_T), beat = systole(ph);
+    // with pulsing light off the heart still beats, but nothing flashes brighter with it
+    const pulseOn = this.plugin.settings.pulse, lit = pulseOn ? beat : 0;
+    this.heartMat.uniforms.pulse.value = pulseOn ? 1 : 0;
     this.heartMat.uniforms.t.value = t; this.heartHaze.uniforms.t.value = t;
     this.heartMat.uniforms.sys.value = beat; this.heartMat.uniforms.atr.value = atrialKick(ph);
-    this.heartHaze.uniforms.color.value.setRGB(1.0, 0.2, 0.28).multiplyScalar(0.7 + 1.2 * beat);
-    if (this.arteryMat) { this.arteryMat.uniforms.t.value = t; this.arteryMat.uniforms.beat.value = beat; }
+    this.heartHaze.uniforms.color.value.setRGB(1.0, 0.2, 0.28).multiplyScalar(pulseOn ? 0.7 + 1.2 * beat : 1.0);
+    if (this.arteryMat) { this.arteryMat.uniforms.t.value = t; this.arteryMat.uniforms.beat.value = lit; }
     if (bi !== this.lastBeat) { this.lastBeat = bi; if (intro >= 1) { this.pump(); this.circBeat(); } }
     // breathing: the lungs swell and settle, orphan notes fade on the out-breath, and each in-breath sends oxygen to fresh notes
     const bp = (t / BREATH_T) % 1, breath = 0.5 - 0.5 * Math.cos(bp * Math.PI * 2);
@@ -1440,8 +1569,8 @@ class NeuronBrainView extends ItemView {
       L.group.scale.set(1 + 0.05 * breath, 1 + 0.07 * breath, 1 + 0.06 * breath);
       L.group.position.set(LUNG_C[i][0] + (i ? 0.015 : -0.015) * breath, LUNG_C[i][1] - 0.035 * breath, LUNG_C[i][2]);
     });
-    this.lungMat.uniforms.t.value = t; this.lungMat.uniforms.color.value.setRGB(0.95, 0.55, 0.75).multiplyScalar(1.0 + 0.6 * breath);
-    this.bronchMat.uniforms.t.value = t; this.bronchMat.uniforms.beat.value = breath;
+    this.lungMat.uniforms.t.value = t; this.lungMat.uniforms.color.value.setRGB(0.95, 0.55, 0.75).multiplyScalar(pulseOn ? 1.0 + 0.6 * breath : 1.3);
+    this.bronchMat.uniforms.t.value = t; this.bronchMat.uniforms.beat.value = pulseOn ? breath : 0.5;
     const hb = Math.floor(t / BREATH_T * 2);
     if (hb !== this.lastHalfBreath) { this.lastHalfBreath = hb; if (hb % 2 === 0 && intro >= 1) this.inhale(); }
     // the nervous system: the brain fires each heartbeat and each breath, and the body reports back
@@ -1548,7 +1677,7 @@ class NeuronBrainView extends ItemView {
       // client sites glow by status: live ones shine, drafts pulse, test sites stay dim
       for (const c of G.clients) {
         if (G.gone.has(c.i)) continue;
-        const base = c.status === 'live' ? 0.6 : c.status === 'draft' ? 0.22 + 0.22 * Math.sin(t * 2.2 + c.i) : 0.05;
+        const base = c.status === 'live' ? 0.6 : c.status === 'draft' ? 0.22 + (pulseOn ? 0.22 * Math.sin(t * 2.2 + c.i) : 0.08) : 0.05;
         G.flash[c.i] = Math.max(G.flash[c.i], base);
       }
       if (G.clients.length) this.nodeGeo.attributes.flash.needsUpdate = true;
@@ -1571,11 +1700,11 @@ class NeuronBrainView extends ItemView {
         E.mat.uniforms.t.value = t; E.mat.uniforms.gain.value = 1 - 0.7 * lid;
       }
       this.opticMat.uniforms.t.value = t; this.ureterMat.uniforms.t.value = t;
-      for (const m of [this.circArt, this.circVein]) { m.uniforms.t.value = t; m.uniforms.beat.value = beat; }
+      for (const m of [this.circArt, this.circVein]) { m.uniforms.t.value = t; m.uniforms.beat.value = lit; }
       this.kidneyGlow *= Math.exp(-dt * 1.5);
       for (const K of this.kidneys) { K.mat.uniforms.t.value = t; K.mat.uniforms.gain.value = 1 + 1.2 * this.kidneyGlow + (this.tagLock ? 0.5 : 0); }
       this.handMats.forEach((m, k) => { this.handGlow[k] *= Math.exp(-dt * 1.8); m.uniforms.t.value = t; m.uniforms.gain.value = 1.25 + 0.9 * this.handGlow[k]; });
-      this.spleen.material.uniforms.t.value = t; this.spleen.material.uniforms.gain.value = 1 + 0.3 * Math.sin(t * 1.3);
+      this.spleen.material.uniforms.t.value = t; this.spleen.material.uniforms.gain.value = 1 + (pulseOn ? 0.3 * Math.sin(t * 1.3) : 0);
       if (G && intro >= 1) {
         if ((this.nextBeam -= dt) <= 0) this.beam();
         if (!this.tagLock && (this.nextFilter -= dt) <= 0) { this.nextFilter = 6; this.filterTag(this.tagIdx + 1, false); }
@@ -1619,14 +1748,31 @@ class NeuronBrainView extends ItemView {
 
 export default class NeuronBrainPlugin extends Plugin {
   async onload() {
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    this.addSettingTab(new NeuronBrainSettingTab(this.app, this));
     this.registerView(VIEW, leaf => new NeuronBrainView(leaf, this));
     this.addRibbonIcon('brain-circuit', 'Open neuron brain', () => this.activate());
     this.addCommand({ id: 'open', name: 'Open brain view', callback: () => this.activate() });
   }
+  async saveSettings() { await this.saveData(this.settings); }
   async activate() {
     const ws = this.app.workspace;
     let leaf = ws.getLeavesOfType(VIEW)[0];
     if (!leaf) { leaf = ws.getLeaf('tab'); await leaf.setViewState({ type: VIEW, active: true }); }
     ws.revealLeaf(leaf);
+  }
+}
+
+class NeuronBrainSettingTab extends PluginSettingTab {
+  constructor(app, plugin) { super(app, plugin); this.plugin = plugin; }
+  display() {
+    const el = this.containerEl, S = this.plugin.settings, save = () => this.plugin.saveSettings();
+    el.empty();
+    new Setting(el).setName('Pulsing light')
+      .setDesc('The heart, blood vessels and lungs glow brighter with every heartbeat and breath, and draft client sites pulse. Turn this off for a steady light. The heart and lungs still move.')
+      .addToggle(t => t.setValue(S.pulse).onChange(v => { S.pulse = v; save(); }));
+    new Setting(el).setName('Guide folder')
+      .setDesc('Where + Guide saves the guides it builds from your notes. Leave empty for the vault root.')
+      .addText(t => t.setPlaceholder('Guides').setValue(S.guideFolder).onChange(v => { S.guideFolder = v.trim(); save(); }));
   }
 }

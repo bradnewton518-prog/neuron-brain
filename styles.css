@@ -41,3 +41,5 @@
 .nv-help { position: absolute; right: 16px; bottom: 14px; font-size: 10px; letter-spacing: .08em; color: #56607e; text-transform: uppercase; pointer-events: none; }
 .nv-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; letter-spacing: .3em; text-transform: uppercase; color: #7f8db3; pointer-events: none; }
 .nv-lbl.nv-client { color: #ffe9bf; text-shadow: 0 0 9px rgba(255,190,90,.95); letter-spacing: .1em; }
+.nv-root .nv-wrap .nv-capture.nv-guide input[type=text] { border-color: rgba(140,220,255,.5); box-shadow: 0 0 22px rgba(110,200,255,.25); }
+.nv-root .nv-wrap .nv-capture.nv-guide input[type=text]:focus { border-color: rgba(170,230,255,.85); box-shadow: 0 0 28px rgba(110,200,255,.4); }
